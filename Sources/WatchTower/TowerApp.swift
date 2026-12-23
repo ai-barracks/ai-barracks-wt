@@ -11,6 +11,7 @@ struct TowerApp: App {
         }
         .defaultSize(width: 1180, height: 780)
         .commands {
+            CommandGroup(after: .appInfo) { UpdateCommands(updater: model.updater) }
             CommandGroup(replacing: .newItem) {
                 Button("New Task") { model.newTask = current }.keyboardShortcut("n").disabled(current == nil)
             }

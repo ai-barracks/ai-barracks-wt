@@ -46,9 +46,17 @@ Apple Silicon Mac, macOS 14 이상이 필요합니다. `aib`로 만든 배럭과
    xattr -cr "/Applications/AI Barracks WatchTower.app"
    ```
 
-앱 안 업데이트는 아직 없습니다. 앱에서 진행한 일도 Claude·Codex 구독의 사용 한도에서 빠집니다. 한도에 닿으면 멈추고 알립니다. 풀리는 때를 알면 앱이 그때 이어서 진행하고, 모르면 **이어 하기**를 누르면 됩니다.
+앱에서 진행한 일도 Claude·Codex 구독의 사용 한도에서 빠집니다. 한도에 닿으면 멈추고 알립니다. 풀리는 때를 알면 앱이 그때 이어서 진행하고, 모르면 **이어 하기**를 누르면 됩니다.
 
-**0.1에서 올릴 때**: 0.1의 "켜기"를 눌렀다면 `aib defaults set items off`로 꺼도 됩니다. 0.2는 그 표식을 쓰지 않습니다.
+## 업데이트
+
+새 버전이 나오면 왼쪽 아래에 **업데이트** 버튼이 뜹니다. 누르면 묻고 나서 앱을 바꾸고 다시 시작합니다.
+
+- 진행 중인 일감은 계속됩니다. 쓰던 글이 있으면 저절로 다시 시작하지 않고, **다시 시작** 버튼을 남겨 둡니다.
+- 내려받은 파일을 릴리스의 SHA-256과 맞춰 보고, 같은 앱인지, 서명이 맞는지, 이 맥에서 실행되는지 확인한 뒤에만 바꿉니다. 이전 버전은 `~/Library/Application Support/aibwt/updates/previous/`에 하나 남겨 둡니다.
+- 켤 때와 하루에 한 번 GitHub의 최신 릴리스를 확인합니다. 앱 메뉴에서 끄거나 바로 확인할 수 있습니다.
+
+**0.1과 0.2에는 이 기능이 없습니다.** 이번 한 번은 위의 설치 방법대로 바꿔 주세요. 0.1의 "켜기"를 눌렀다면 `aib defaults set items off`로 꺼도 됩니다. 지금은 그 표식을 쓰지 않습니다.
 
 **제거**: 앱을 휴지통에 넣고 `~/Library/Application Support/aibwt/`를 지웁니다. 이 폴더에 일감 기록과 시작 전 복제본이 있습니다.
 
@@ -58,7 +66,7 @@ Xcode 없이 Command Line Tools(Swift 6.2)만으로 빌드합니다.
 
 ```bash
 VARIANT=release ./scripts/package-app.sh   # dist/AI Barracks WatchTower.app
-./scripts/make-dmg.sh                      # DMG + SHA-256
+./scripts/make-assets.sh                   # DMG, 앱 안 업데이트용 압축, SHA256SUMS
 ```
 
 구조와 자체 검사: [docs/DESIGN.md](docs/DESIGN.md). 변경 내역: [CHANGELOG.md](CHANGELOG.md).

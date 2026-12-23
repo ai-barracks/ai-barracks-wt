@@ -45,6 +45,7 @@ struct Sidebar: View {
             }
             .padding(10)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { UpdateFooter(updater: model.updater).background(Tokens.panel) }
         .background(Tokens.panel)
     }
 
