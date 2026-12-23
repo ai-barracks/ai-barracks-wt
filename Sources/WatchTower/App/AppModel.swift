@@ -94,6 +94,7 @@ final class AppModel {
     }
 
     func runWhatIsNeeded() {
+        for task in tasks where RunnerNeed.canGoOn(task.state, now: .now) && !store.hasMail(task.id) { resume(task) }
         launcher.start(for: RunnerNeed.folders(tasks) { store.hasMail($0) })
     }
 

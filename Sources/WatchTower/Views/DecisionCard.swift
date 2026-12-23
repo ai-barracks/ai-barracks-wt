@@ -59,7 +59,7 @@ struct DecisionCard: View {
             }
         } else if !decision.options.isEmpty {
             FlowRow {
-                ForEach(decision.options, id: \.self) { option in
+                ForEach(Array(decision.options.enumerated()), id: \.offset) { _, option in
                     if option == decision.recommend {
                         Button("\(option) (추천)") { answer(option, false) }.buttonStyle(PrimaryButton())
                     } else {

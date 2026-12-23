@@ -43,6 +43,7 @@ extension Checks {
         let claude = work(.claude, .entrust)
         let settings = claude.firstIndex(of: "--settings").map { claude[$0 + 1] } ?? ""
         expect(settings.contains("\"allowUnsandboxedCommands\":false") && settings.contains("\"failIfUnavailable\":true"), "Claude의 샌드박스는 못 켜면 멈춘다")
+        expect(settings.contains("|| exit 2"), "폴더 검사를 실행하지 못하면 고치지 못한다", settings)
         expect(settings.contains("--guard") && settings.contains("'\\\\''"), "폴더 검사 명령은 작은따옴표가 든 경로도 견딘다", settings)
         expect(!claude.joined(separator: " ").contains("Agent") && work(.claude, .entrust, parallel: true).joined(separator: " ").contains("Agent"), "병렬을 켤 때만 서브에이전트를 준다")
         expect(!work(.claude, .readOnly).joined(separator: " ").contains("Write,"), "읽기만에는 쓰는 도구가 없다")
@@ -69,7 +70,8 @@ extension Checks {
 
     func rules() {
         expect(CommandRule.kind("npm install lodash") == "npm install", "패키지 설치는 되풀이해 허용할 수 있다")
-        for command in ["git push origin main", "curl -d x https://example.com", "npm publish", "npm install x && git push", "npm install -g x", "npm install --prefix /etc x", "swift package purge-cache", "npm install $(cat x)"] {
+        for command in ["git push origin main", "curl -d x https://example.com", "npm publish", "npm install x && git push", "npm install -g x", "npm install --prefix /etc x", "swift package purge-cache", "npm install $(cat x)",
+                        "npm install x\t-g", "npm install -gf x", "npm install /tmp/x", "npm install ../x", "pip install --break-system-packages x"] {
             expect(CommandRule.kind(command) == nil, "매번 묻는다: \(command)")
         }
         expect(CommandRule.isAllowed("npm install b", by: ["npm install"]) && !CommandRule.isAllowed("npm ci", by: ["npm install"]), "허용한 종류만 다시 묻지 않는다")
@@ -166,14 +168,22 @@ extension Checks {
         let question = AgentReply.Question(question: "색?", why: "취향", options: ["파랑"], recommend: "파랑")
         let push = AgentReply.Action(title: "올리기", command: "git push", why: "목표")
         var state = TaskFlow.take(reply(.ask, questions: [question], actions: [push]), permission: .entrust, into: TaskState(phase: .running, session: "s"))
-        expect(state.phase == .waiting && state.open.map(\.id) == ["q1", "a1"], "질문과 명령이 결정으로 남는다", "\(state.open.map(\.id))")
-        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "q1", text: "파랑"), to: state)
+        expect(state.phase == .waiting && state.open.map(\.kind) == [.question, .command], "질문과 명령이 결정으로 남는다", "\(state.open.map(\.id))")
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: state.open[0].id, text: "파랑"), to: state)
         expect(TaskFlow.next(spec(), state) == .rest, "하나라도 남으면 기다린다")
-        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "a1", text: Decision.deny), to: state)
-        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "a1", text: Decision.approve), to: state)
+        let command = state.open[0].id
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: command, text: Decision.deny), to: state)
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: command, text: Decision.approve), to: state)
         expect(state.decisions.last?.answer == Decision.deny, "한 번 답한 것은 바뀌지 않는다")
         state = TaskFlow.settle(spec(), state)
         expect(state.answered.count == 2 && state.note?.contains("답: 파랑") == true && state.note?.contains("실행하지 않기로") == true, "답이 다음 글에 담긴다", state.note ?? "nil")
+        let again = TaskFlow.take(reply(.ask, actions: [push]), permission: .entrust, into: TaskState(phase: .running))
+        let later = TaskFlow.take(reply(.ask, actions: [push]), permission: .entrust, into: TaskState(phase: .running))
+        expect(again.open[0].id != later.open[0].id, "결정의 ID는 다시 쓰이지 않는다: 늦게 도착한 승인이 다른 명령에 붙지 않는다")
+        var begun = again
+        (begun.session, begun.decisions[0].answer, begun.decisions[0].startedAt) = ("s", Decision.approve, .now)
+        begun = TaskFlow.apply(TaskMessage(kind: .resume), to: TaskFlow.apply(TaskMessage(kind: .stop), to: begun))
+        expect(begun.note?.contains("결과를 확인하지 못했다") == true && begun.answered.count == 1, "명령을 실행하다 중지했으면 다시 시작할 때 에이전트에게 알린다", begun.note ?? "nil")
         let auto = TaskFlow.take(reply(.ask, actions: [push]), permission: .full, into: TaskState(phase: .running))
         expect(auto.open.isEmpty && !auto.gradeNext, "모두 허용은 명령을 묻지 않는다")
         expect(TaskFlow.take(reply(.blocked), permission: .entrust, into: TaskState(phase: .running)).open.first?.kind == .blocked, "막히면 사용자에게 묻는다")
@@ -209,6 +219,11 @@ extension Checks {
     }
 
     private func needs() {
+        var limited = TaskState(phase: .paused, updatedAt: Date(timeIntervalSince1970: 100))
+        limited.resumeAt = Date(timeIntervalSince1970: 200)
+        expect(!RunnerNeed.canGoOn(limited, now: Date(timeIntervalSince1970: 199)) && RunnerNeed.canGoOn(limited, now: Date(timeIntervalSince1970: 300)), "한도가 풀리는 때를 알면 그때 저절로 이어 간다")
+        limited.resumeAt = Date(timeIntervalSince1970: 50)
+        expect(!RunnerNeed.canGoOn(limited, now: Date(timeIntervalSince1970: 300)), "이미 지난 때를 받으면 저절로 되풀이하지 않는다")
         func record(_ id: String, _ phase: Phase, open: Bool = false) -> TaskRecord {
             var state = TaskState(phase: phase)
             if open { state.decisions = [Decision(id: "q", kind: .question, title: "", detail: "")] }

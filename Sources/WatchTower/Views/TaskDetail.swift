@@ -89,7 +89,7 @@ struct TaskDetail: View {
             if state.phase.isTerminal || state.phase == .waiting, !state.summary.isEmpty, state.summary != state.report {
                 Text(inline(state.summary)).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             }
-            if let at = state.resumeAt, state.phase == .paused { Text("한도가 풀리는 때: \(When.label(at, now: now))").foregroundStyle(Tokens.textSecondary).padding(.top, 4) }
+            if let at = state.resumeAt, state.phase == .paused { Text("한도가 풀리면 앱이 이어서 진행합니다: \(When.label(at, now: now))").foregroundStyle(Tokens.textSecondary).padding(.top, 4) }
             if let undo = state.undo { undone(undo) }
         }
     }
@@ -97,6 +97,7 @@ struct TaskDetail: View {
     private func undone(_ undo: UndoResult) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("파일 \(undo.restored)개를 시작 전으로 되돌렸습니다.")
+            Button("되돌리기 직전 상태 보기") { NSWorkspace.shared.open(model.store.undone(task.id)) }.buttonStyle(WordButton())
             if !undo.skipped.isEmpty { Text("그 뒤에 다시 바뀌어 그대로 둔 파일: \(undo.skipped.joined(separator: ", "))").foregroundStyle(Tokens.orange) }
         }
         .padding(.top, 4)

@@ -32,7 +32,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone()
+        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -103,8 +103,9 @@ extension Checks {
         expect(now.phase == .waiting && now.open.count == 2 && now.session == "sess-1", "나머지를 끝내고 질문과 명령만 남긴다", "\(now.phase) \(now.now)")
         expect(now.changes.map(\.path) == ["made.txt", "old.txt"], "기다리는 동안에도 바뀐 파일이 보인다", "\(now.changes)")
         expect(!FileManager.default.fileExists(atPath: stage.home.appendingPathComponent("ran.txt").path), "승인 전에는 명령을 실행하지 않는다")
-        try? stage.store.send(TaskMessage(kind: .answer, decision: "q1", text: "파랑"), to: "t1")
-        try? stage.store.send(TaskMessage(kind: .answer, decision: "a1", text: Decision.approve), to: "t1")
+        guard now.open.count == 2 else { return }
+        try? stage.store.send(TaskMessage(kind: .answer, decision: now.open[0].id, text: "파랑"), to: "t1")
+        try? stage.store.send(TaskMessage(kind: .answer, decision: now.open[1].id, text: Decision.approve), to: "t1")
         drain(stage)
         now = state(stage)
         expect(now.phase == .done && now.rounds.count == 1 && now.rounds[0].by == .codex, "답을 받아 이어서 끝내고 다른 쪽이 채점한다", "\(now.phase) \(now.now)")
@@ -193,7 +194,7 @@ extension Checks {
         expect(state(stage, "t1").phase == .waiting && state(stage, "t2").phase == .queued, "앞 일감이 기다리면 뒤 일감은 시작하지 않는다")
         script(stage, "work", 2, reply()); script(stage, "work", 3, reply())
         grade(stage, 1, [.met, .met]); grade(stage, 2, [.met, .met])
-        try? stage.store.send(TaskMessage(kind: .answer, decision: "q1", text: "네"), to: "t1")
+        try? stage.store.send(TaskMessage(kind: .answer, decision: state(stage, "t1").open.first?.id, text: "네"), to: "t1")
         drain(stage)
         expect(state(stage, "t1").phase == .done && state(stage, "t2").phase == .done, "앞이 끝나면 다음 일감이 이어서 끝난다")
     }
@@ -207,7 +208,33 @@ extension Checks {
         drain(stage)
         expect(text(stage.folder.appendingPathComponent("old.txt")) == "old" && !FileManager.default.fileExists(atPath: stage.folder.appendingPathComponent("new.txt").path),
                "끝난 일감을 시작 전으로 되돌린다", "\(state(stage).undo.map { "\($0)" } ?? "nil")")
+        let kept = stage.store.directory("t1").appendingPathComponent("after")
+        expect(text(kept.appendingPathComponent("new.txt")) == "n\n", "되돌리기 직전 상태도 남겨 둔다: 그사이 사용자가 만든 파일일 수 있다")
         expect(state(stage).undo == UndoResult(restored: 2, skipped: []) && !stage.store.hasMail("t1"), "몇 개를 되돌렸는지 남긴다")
+    }
+
+    /// Nothing can be saved: end instead of trying forever.
+    private func diskFull() {
+        let stage = stage("full")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        script(stage, "work", 1, reply())
+        let directory = stage.store.directory("t1").path
+        try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+        let start = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory) }
+        drain(stage)
+        expect(Date().timeIntervalSince(start) < 4 && seen(stage, "work/n").isEmpty, "상태를 저장하지 못하면 에이전트를 돌리지 않고 끝난다", "\(Date().timeIntervalSince(start))초, \(seen(stage, "work/n"))")
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+    }
+
+    /// The app's own store inside the barrack cannot be copied into itself.
+    private func aroundStore() {
+        let stage = stage("around")
+        let store = TaskStore(root: stage.folder.appendingPathComponent("inside"))
+        try? store.create(spec(folder: stage.folder.path))
+        script(stage, "work", 1, reply())
+        TaskRunner(store: store, folder: stage.folder.path, program: "/usr/bin/true").drain()
+        expect(store.load("t1")?.state.phase == .paused && seen(stage, "work/n").isEmpty, "앱의 저장소를 품은 폴더(홈 폴더 등)에는 맡기지 않는다", store.load("t1")?.state.now ?? "")
     }
 
     private func folderGone() {

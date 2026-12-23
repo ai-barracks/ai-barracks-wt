@@ -36,7 +36,8 @@ final class TaskRunner {
 
     func drain() {
         removeOldSnapshots()
-        while let id = pick() { TaskRun(id: id, store: store, program: program)?.go() }
+        // A task whose state cannot be saved would be picked again forever.
+        while let id = pick(), let run = TaskRun(id: id, store: store, program: program), run.go() {}
     }
 
     private func mine() -> [TaskRecord] { store.all().filter { realPath($0.spec.folder) == folder } }
@@ -59,6 +60,7 @@ final class TaskRunner {
             var state = record.state
             state.hasSnapshot = false
             try? FileManager.default.removeItem(at: store.snapshot(record.id))
+            try? FileManager.default.removeItem(at: store.undone(record.id))
             try? store.save(state, of: record.id)
         }
     }
@@ -67,6 +69,13 @@ final class TaskRunner {
 /// Is a runner needed for this folder? The app asks every few seconds, so a
 /// message that arrived while a runner was ending is not lost.
 enum RunnerNeed {
+    /// Paused by a limit whose end is known and has come. An end that was
+    /// already past when it was given is not trusted: it would loop.
+    static func canGoOn(_ state: TaskState, now: Date) -> Bool {
+        guard state.phase == .paused, let at = state.resumeAt, let paused = state.updatedAt else { return false }
+        return at > paused && now.timeIntervalSince(at) > 60
+    }
+
     static func folders(_ records: [TaskRecord], hasMail: (String) -> Bool) -> Set<String> {
         Set(Dictionary(grouping: records) { realPath($0.spec.folder) }.compactMap { folder, tasks in
             if tasks.contains(where: { hasMail($0.id) }) { return folder }

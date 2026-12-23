@@ -34,7 +34,7 @@ final class TaskRun {
         let wasTerminal = state.phase.isTerminal
         for (_, message) in mail { state = TaskFlow.apply(message, to: state) }
         if wasStopped, state.phase == .queued { renewSnapshot() }
-        if !wasTerminal, state.phase.isTerminal { end() } else { save() }
+        if !wasTerminal, state.phase.isTerminal { _ = end() } else { save() }
         // An undo stays until the folder is free (`undoIfAsked`).
         store.discard(mail.filter { !(undo && $0.message.kind == .undo && state.phase.isTerminal) }.map(\.file))
     }
@@ -42,7 +42,9 @@ final class TaskRun {
     func undoIfAsked() {
         let asked = store.mail(id).filter { $0.message.kind == .undo }.map(\.file)
         guard !asked.isEmpty else { return }
-        if state.hasSnapshot, state.undo == nil, let data = try? Data(contentsOf: endsFile),
+        // What the user made meanwhile looks like the task's work: keep a way back.
+        try? FileManager.default.removeItem(at: store.undone(id))
+        if state.hasSnapshot, state.undo == nil, FolderSnapshot.clone(folder, to: store.undone(id)), let data = try? Data(contentsOf: endsFile),
            let ends = try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: data) {
             state.undo = snapshot.undo(state.changes, ends: ends)
             save()
@@ -65,28 +67,33 @@ final class TaskRun {
 
     // MARK: Steps
 
-    func go() {
+    /// false when the state cannot be saved: nothing more to do here.
+    func go() -> Bool {
         guard FileManager.default.fileExists(atPath: folder.path) else {
             state = TaskFlow.paused(state, "배럭 폴더를 찾을 수 없습니다: \(spec.folder)")
-            return save()
+            return saved()
+        }
+        guard !(realPath(store.root.path) + "/").hasPrefix(folder.path + "/") else {
+            state = TaskFlow.paused(state, "이 폴더에는 WatchTower의 저장소가 들어 있어 맡길 수 없습니다. 더 안쪽 폴더를 배럭으로 만들어 주세요.")
+            return saved()
         }
         if state.startedAt == nil { state.startedAt = .now }
         if !state.hasSnapshot, state.phase == .queued { state.hasSnapshot = snapshot.take() }
         while !state.phase.isTerminal, state.phase != .paused {
-            if stopAsked() { return readMail() }
+            if stopAsked() { readMail(); return true }
             runApproved()
-            if stopAsked() { return readMail() }
+            if stopAsked() { readMail(); return true }
             state = TaskFlow.settle(spec, state)
             if state.phase.isTerminal { break }
             switch TaskFlow.next(spec, state) {
             case .rest:
                 state.changes = snapshotChanges()
-                return save()
+                return saved()
             case let .work(prompt): work(prompt)
             case .grade: grade()
             }
         }
-        if state.phase.isTerminal { end() } else { save() }
+        return state.phase.isTerminal ? end() : saved()
     }
 
     private func stopAsked() -> Bool { store.mail(id).contains { $0.message.kind == .stop } }
@@ -228,11 +235,11 @@ final class TaskRun {
 
     private func snapshotChanges() -> [FileChange] { state.hasSnapshot ? snapshot.changes() : [] }
 
-    private func end() {
+    private func end() -> Bool {
         state.changes = snapshotChanges()
         state.endedAt = .now
         if state.hasSnapshot, let data = try? JSONEncoder().encode(snapshot.ends(of: state.changes)) { try? data.write(to: endsFile, options: .atomic) }
-        save()
+        return saved()
     }
 
     private func save() { _ = saved() }

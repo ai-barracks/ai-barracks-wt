@@ -68,7 +68,8 @@ struct ClientCommand: Equatable, Sendable {
         var settings: [String: Any] = ["sandbox": ["enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
                                                    "network": ["allowedDomains": [String]()]] as [String: Any]]
         if let folder {
-            let command = [program, "--guard", folder].map(ShellQuote.quote).joined(separator: " ")
+            // Only exit 2 blocks: a guard that cannot run (the app was moved) must not let the edit through.
+            let command = [program, "--guard", folder].map(ShellQuote.quote).joined(separator: " ") + " || exit 2"
             settings["hooks"] = ["PreToolUse": [["matcher": "Edit|Write|NotebookEdit",
                                                  "hooks": [["type": "command", "command": command]]] as [String: Any]]]
         }

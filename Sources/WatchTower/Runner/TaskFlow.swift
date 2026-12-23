@@ -23,10 +23,14 @@ enum TaskFlow {
             guard !state.phase.isTerminal else { return state }
             state.phase = .stopped
             state.now = "중지했습니다. 지금까지 바꾼 파일은 그대로 있습니다."
+            // A command that began may have done its work: say so when the task goes on.
+            let begun = state.decisions.filter { $0.startedAt != nil }
+            if !begun.isEmpty { state.note = Prompts.answers(begun) }
+            state.answered += begun
             state.decisions = []
         case .resume:
             if state.phase == .paused { state.phase = .running; state.resumeAt = nil }
-            if state.phase == .stopped { state.phase = .queued; state.note = nil; state.undo = nil; state.endedAt = nil }
+            if state.phase == .stopped { state.phase = .queued; state.undo = nil; state.endedAt = nil }
         case .undo: break
         }
         return state
@@ -79,17 +83,16 @@ enum TaskFlow {
         state.done = merged(state.done, reply.done)
         state.decided = merged(state.decided, reply.decided)
         state.unverified = reply.unverified
-        let base = state.answered.count
-        state.decisions = reply.questions.enumerated().map { index, question in
-            Decision(id: "q\(base + index + 1)", kind: .question, title: question.question, detail: question.why,
+        state.decisions = reply.questions.map { question in
+            Decision(id: newID(), kind: .question, title: question.question, detail: question.why,
                      options: question.options, recommend: question.recommend)
-        } + reply.actions.enumerated().map { index, action in
-            var decision = Decision(id: "a\(base + index + 1)", kind: .command, title: action.title, detail: action.why, command: action.command)
+        } + reply.actions.map { action in
+            var decision = Decision(id: newID(), kind: .command, title: action.title, detail: action.why, command: action.command)
             if permission == .full || CommandRule.isAllowed(action.command, by: state.allowed) { decision.answer = Decision.approve }
             return decision
         }
         if state.decisions.isEmpty, reply.state == .blocked {
-            state.decisions = [Decision(id: "b\(base + 1)", kind: .blocked, title: "더 진행하지 못하고 있습니다. 어떻게 할까요?", detail: reply.summary,
+            state.decisions = [Decision(id: newID(), kind: .blocked, title: "더 진행하지 못하고 있습니다. 어떻게 할까요?", detail: reply.summary,
                                         options: [Decision.retry, Decision.finish])]
         }
         state.gradeNext = state.decisions.isEmpty
@@ -104,23 +107,25 @@ enum TaskFlow {
         state.roundsUsed += 1
         state.gradeNext = false
         if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
-        let base = state.answered.count
         guard round.unmet.isEmpty else {
             if state.roundsUsed < maxRounds {
                 state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil)
                 return state
             }
-            state.decisions = [Decision(id: "u\(base + 1)", kind: .unmet, title: "\(state.roundsUsed)번 채점했지만 기준 \(round.unmet.count)개를 채우지 못했습니다. 더 시킬까요?",
+            state.decisions = [Decision(id: newID(), kind: .unmet, title: "\(state.roundsUsed)번 채점했지만 기준 \(round.unmet.count)개를 채우지 못했습니다. 더 시킬까요?",
                                         detail: round.unmet.map(\.evidence).joined(separator: "\n"), options: [Decision.retry, Decision.finish])]
             return resting(state)
         }
         let names = Dictionary(uniqueKeysWithValues: spec.gradedCriteria.map { ($0.id, $0.text) })
-        state.decisions = round.unverified.enumerated().map { index, grade in
-            Decision(id: "v\(base + index + 1)", kind: .confirm, title: "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
+        state.decisions = round.unverified.map { grade in
+            Decision(id: newID(), kind: .confirm, title: "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
                      options: [Decision.confirmed], criterion: grade.id)
         }
         return resting(state)
     }
+
+    /// Never used again: an answer that arrives late must not fit another decision.
+    private static func newID() -> String { UUID().uuidString.lowercased() }
 
     // MARK: Ends
 
