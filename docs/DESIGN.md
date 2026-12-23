@@ -55,6 +55,7 @@
 ```bash
 ./scripts/package-app.sh                                    # dist/aibwt-dev.app (일감을 따로 둔다)
 WatchTower --selftest                                       # 규칙과 실행기. claude·codex는 대역 스크립트
+AIBWT_LIVE=1 WatchTower --selftest                          # 출시한 뒤: GitHub의 최신 릴리스로 업데이트해 본다
 WatchTower --snapshot out.png --view task|new|decisions|done|update [--light]
 AIBWT_HOME=<폴더> WatchTower --runner <배럭>                  # 일감을 다른 곳에 두고 실행기만
 ```

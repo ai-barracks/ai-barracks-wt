@@ -136,6 +136,19 @@ extension Checks {
         expect(at(target) == "99" && looks > 100 && misses == 0, "바꾸는 동안에도 앱의 자리가 비지 않는다", "\(misses)/\(looks)")
     }
 
+    /// With `AIBWT_LIVE=1`, after a release: GitHub's latest is offered to an
+    /// app that takes itself for 0.0.1, and replaces it in the scratch folder.
+    func liveUpdate() async {
+        guard ProcessInfo.processInfo.environment["AIBWT_LIVE"] != nil else { return }
+        let installed = scratch.appendingPathComponent("up/live/\(Self.appName)")
+        let updater = AppUpdater(info: ["CFBundleIdentifier": TowerInfo.releaseID, "AIBVersionLabel": "0.0.1"], home: scratch.appendingPathComponent("up/live-home"))
+        guard makeApp(at: installed, version: "0.0.1") else { return expect(false, "업데이트 검사 준비") }
+        await updater.check(userInitiated: true)
+        guard let release = updater.confirming else { return expect(false, "GitHub의 최신 릴리스를 제안한다", updater.notice ?? "") }
+        let ok = await updater.install(release, over: installed)
+        expect(ok && version(of: installed) == release.version.description, "GitHub의 \(release.version.label)을 내려받아 바꾼다", updater.notice ?? "")
+    }
+
     /// The user asks while the app is looking on its own.
     private func askedMeanwhile(_ good: URL) async {
         let (gate, opener) = AsyncStream<Void>.makeStream()
