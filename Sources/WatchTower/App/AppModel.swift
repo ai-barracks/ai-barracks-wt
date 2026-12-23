@@ -53,6 +53,7 @@ final class AppModel {
         loop = Task { [weak self] in
             self?.refresh()
             if self?.place == .decisions, self?.waiting.isEmpty == true, let first = self?.barracks.first { self?.go(to: .barrack(first.path)) }
+            if let tab = TowerInfo.development("AIBWT_TAB").flatMap(BarrackTab.init) { self?.tab = tab }
             await UserShell.resolve()
             await self?.findClients()
             while !Task.isCancelled {

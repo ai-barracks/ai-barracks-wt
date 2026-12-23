@@ -15,7 +15,7 @@ final class Checks {
         defer { if ProcessInfo.processInfo.environment["AIBWT_KEEP"] == nil { try? FileManager.default.removeItem(at: checks.scratch) } }
         checks.specs(); checks.replies(); checks.commands(); checks.events(); checks.rules()
         checks.guards(); checks.snapshots(); checks.stores(); checks.documents(); checks.flows()
-        checks.runners(); await checks.app()
+        checks.runners(); await checks.app(); await checks.renderer()
         print(checks.failures.isEmpty ? "ALL PASS (\(checks.count))" : "\(checks.failures.count) of \(checks.count) FAILED:\n  " + checks.failures.joined(separator: "\n  "))
         return checks.failures.isEmpty ? 0 : 1
     }

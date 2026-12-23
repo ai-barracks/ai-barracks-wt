@@ -1,4 +1,5 @@
-import Foundation
+import SwiftUI
+import WebKit
 
 /// The runner against stand-ins for `claude` and `codex`: shell scripts that
 /// hand out prepared replies in order and may change the folder first.
@@ -215,5 +216,25 @@ extension Checks {
         try? FileManager.default.removeItem(at: stage.folder)
         drain(stage)
         expect(state(stage).phase == .paused && !FileManager.default.fileExists(atPath: stage.folder.path), "폴더가 없으면 만들지 않고 멈춘다", state(stage).now)
+    }
+}
+
+extension Checks {
+    /// Only in the packaged app: a bare binary has no renderer beside it.
+    func renderer() async {
+        guard Bundle.main.resourceURL.map({ FileManager.default.fileExists(atPath: $0.appendingPathComponent(TowerInfo.rendererDirectory).path) }) == true else { return }
+        var hasFailed = false
+        let coordinator = MarkdownWebView.Coordinator { hasFailed = true }
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: WKWebViewConfiguration())
+        view.navigationDelegate = coordinator
+        coordinator.load(into: view)
+        coordinator.show("# 제목\n\n- 항목 **굵게**\n\n<script>x</script>", in: view)
+        var text = ""
+        for _ in 0..<50 where !text.contains("항목") && !hasFailed {
+            try? await Task.sleep(for: .milliseconds(100))
+            text = (try? await view.evaluateJavaScript("document.body.innerText")) as? String ?? ""
+        }
+        let hasTitle = (try? await view.evaluateJavaScript("document.querySelector('h1') !== null")) as? Bool ?? false
+        expect(!hasFailed && hasTitle && text.contains("항목 굵게"), "문서를 서식대로 그린다", "\(hasFailed) \(text)")
     }
 }

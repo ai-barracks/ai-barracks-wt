@@ -4,7 +4,10 @@ import Foundation
 enum TowerInfo {
     static let name = "AI Barracks WatchTower"
     static let releaseID = "com.aibarracks.aibwt"
-    static let registry = "~/.aib/barracks.json"
+    static var registry: String { development("AIBWT_REGISTRY") ?? "~/.aib/barracks.json" }
+    /// Another list of barracks or a first tab, for looking at a development
+    /// build; the released app does not listen.
+    static func development(_ name: String) -> String? { Bundle.main.bundleIdentifier == releaseID ? nil : ProcessInfo.processInfo.environment[name] }
     static let refresh: Duration = .seconds(1)
     static let rendererDirectory = "MarkdownRenderer"
     static let rendererTimeout: Duration = .seconds(3)
