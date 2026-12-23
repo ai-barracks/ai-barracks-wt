@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `WatchTower --snapshot <png> [--view task|decisions|new|done] [--light]`:
+/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update] [--light]`:
 /// draws a screen with made-up content, off screen. For looking at the
 /// design and for the README; nothing is read or started.
 @MainActor
@@ -10,7 +10,7 @@ enum Snapshot {
         guard let out = value("--snapshot", in: arguments) else { return 2 }
         let view = value("--view", in: arguments) ?? "task"
         let place: Place = view == "decisions" ? .decisions : .barrack(Demo.barracks[0].path)
-        let model = AppModel(barracks: Demo.barracks, tasks: Demo.tasks, place: place, selected: view == "done" ? "4" : "1")
+        let model = AppModel(barracks: Demo.barracks, tasks: Demo.tasks, place: place, selected: view == "done" ? "4" : "1", updater: Demo.updater(offers: view == "update"))
         let light = arguments.contains("--light")
         NSApplication.shared.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let size = view == "new" ? NSSize(width: 580, height: 560) : NSSize(width: 1180, height: 780)
@@ -41,6 +41,12 @@ private enum Demo {
         let folder = home.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return Barrack(name: name, path: folder.path)
+    }
+
+    static func updater(offers: Bool) -> AppUpdater {
+        let updater = AppUpdater(info: ["AIBVersionLabel": "0.3.0"], home: home)
+        if offers, let next = ReleaseVersion("0.4.0") { updater.offer(ReleaseInfo(version: next, page: TowerInfo.releases, archive: TowerInfo.releases, hash: "")) }
+        return updater
     }
 
     static func spec(_ id: String, _ barrack: String, _ goal: String, _ client: Client, _ criteria: String, parallel: Bool = false) -> TaskSpec {

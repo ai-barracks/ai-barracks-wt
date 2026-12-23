@@ -39,12 +39,24 @@
 
 확인 명령(`check`)은 에이전트가 고쳤을 수 있는 스크립트를 부르므로, 네트워크 없이 홈 폴더에 쓰지 못하게 돌린다. SwiftPM처럼 스스로 샌드박스를 쓰는 도구는 그 안에서 돌지 못해 "확인 못 함"이 된다.
 
+## 업데이트
+
+`Update/`: 최신 릴리스를 찾고(`UpdateFeed`), 검증해서 바꾸고(`UpdateInstaller`), 묻고 다시 시작한다(`AppUpdater`).
+
+- **GitHub API를 쓰지 않는다.** `releases/latest`가 어디로 보내는지만 본다. API는 로그인하지 않으면 네트워크 주소마다 시간당 60회라서 CommandCenter 2.3.0이 "HTTP 403"으로 막혔다. 시험판은 GitHub가 `latest`에서 뺀다.
+- **일감은 끊기지 않는다.** 실행기는 옛 앱의 프로그램으로 계속 돈다. 그 에이전트가 부르는 `--guard`는 경로로 찾으므로 교체 뒤에는 새 앱이 답한다. 두 앱은 한 번에 자리를 맞바꾸므로(`RENAME_SWAP`) 앱이 없는 순간이 없고, 옛 앱을 남기지 못하면 다시 맞바꾼다.
+- **그래서 지킬 것**: `--guard`와 `state.json`은 바로 앞 버전의 실행기와 함께 쓰인다. 형식을 바꾸면 앞 버전 것도 읽을 수 있어야 하고, 프로그램은 `Contents/MacOS/WatchTower`에 그대로 있어야 한다. 설치 전에 그 자리의 새 프로그램에 `--guard`를 한 번 물어본다.
+- **막 처음 켜진 앱은 잠깐 쓸 수 없다고 나온다.** macOS가 첫 실행을 살피는 0.3초쯤은 쓰기 권한을 물으면 `EPERM`이다(2026-12-23 측정). 그 오류일 때만 3초까지 다시 해 본다.
+- **릴리스에 필요한 파일**: `scripts/make-assets.sh`가 만드는 셋(DMG, `.app.tar.gz`, `SHA256SUMS`). 뒤의 둘이 없으면 앱이 그 릴리스를 제안하지 않는다.
+- 개발판은 확인하지 않는다. `AIBWT_RELEASES=<주소>`를 주면 거기서 확인하고, `AIBWT_UPDATE_NOW=1`이면 묻지 않고 바꾼다.
+
 ## 확인
 
 ```bash
 ./scripts/package-app.sh                                    # dist/aibwt-dev.app (일감을 따로 둔다)
 WatchTower --selftest                                       # 규칙과 실행기. claude·codex는 대역 스크립트
-WatchTower --snapshot out.png --view task|new|decisions|done [--light]
+AIBWT_LIVE=1 WatchTower --selftest                          # 출시한 뒤: GitHub의 최신 릴리스로 업데이트해 본다
+WatchTower --snapshot out.png --view task|new|decisions|done|update [--light]
 AIBWT_HOME=<폴더> WatchTower --runner <배럭>                  # 일감을 다른 곳에 두고 실행기만
 ```
 

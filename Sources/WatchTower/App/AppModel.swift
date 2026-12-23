@@ -25,6 +25,7 @@ final class AppModel {
     var newTask: Barrack?
     var problem: String?
 
+    let updater: AppUpdater
     @ObservationIgnored let store: TaskStore
     @ObservationIgnored private let defaultsFile: DefaultsFile
     @ObservationIgnored private let launcher = RunnerLauncher()
@@ -39,12 +40,14 @@ final class AppModel {
 
     init(store: TaskStore = .standard) {
         self.store = store
+        updater = AppUpdater()
         defaultsFile = DefaultsFile(file: store.root.appendingPathComponent("defaults.json"))
         defaults = defaultsFile.load()
     }
 
     /// For drawings: fixed content, nothing read or started.
-    init(barracks: [Barrack], tasks: [TaskRecord], place: Place, selected: String?) {
+    init(barracks: [Barrack], tasks: [TaskRecord], place: Place, selected: String?, updater: AppUpdater) {
+        self.updater = updater
         store = TaskStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("aibwt-drawing"))
         defaultsFile = DefaultsFile(file: store.root.appendingPathComponent("defaults.json"))
         defaults = [:]
@@ -54,6 +57,7 @@ final class AppModel {
     func start() {
         guard loop == nil else { return }
         notifier.onOpen = { [weak self] id in self?.show(id) }
+        updater.start()
         loop = Task { [weak self] in
             self?.refresh()
             if self?.place == .decisions, self?.waiting.isEmpty == true, let first = self?.barracks.first { self?.go(to: .barrack(first.path)) }
