@@ -1,0 +1,219 @@
+import Foundation
+
+/// The runner against stand-ins for `claude` and `codex`: shell scripts that
+/// hand out prepared replies in order and may change the folder first.
+extension Checks {
+    private struct Stage {
+        let home: URL, folder: URL, store: TaskStore
+    }
+
+    private static let standIn = """
+    #!/bin/bash
+    # work/N.json, grade/N.json: replies in order; N.sh runs first.
+    who=$(basename "$0"); kind=work; out=""; prev=""
+    for a in "$@"; do
+      case "$a" in --safe-mode|--ephemeral) kind=grade ;; esac
+      [ "$prev" = "-o" ] && out="$a"; prev="$a"
+    done
+    dir="$AIBWT_FAKE/$kind"; mkdir -p "$dir"
+    n=$(( $(cat "$dir/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$dir/n"
+    { echo "== $who $n"; printf '%s\\n' "$@"; } >> "$dir/args"; cat > "$dir/prompt-$n"
+    if [ "$who" = claude ]; then echo '{"type":"system","subtype":"init","session_id":"sess-1"}'; else echo '{"type":"thread.started","thread_id":"sess-1"}'; fi
+    [ -f "$dir/$n.sh" ] && . "$dir/$n.sh"
+    [ -f "$dir/$n.json" ] || exit 1
+    if [ "$who" = claude ]; then printf '{"type":"result","is_error":false,"session_id":"sess-1","structured_output":%s}\\n' "$(cat "$dir/$n.json")"; else cat "$dir/$n.json" > "$out"; fi
+    """
+
+    func runners() {
+        let bin = folder("bin")
+        for name in ["claude", "codex"] {
+            write(Self.standIn, bin.appendingPathComponent(name))
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
+        }
+        UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone()
+        unsetenv("AIBWT_FAKE")
+    }
+
+    /// The app hands over, a runner process of its own does the work, and the
+    /// app sees it end — through the files only.
+    @MainActor
+    func app() async {
+        let stage = stage("app")
+        setenv("AIBWT_HOME", stage.store.root.path, 1)
+        defer { unsetenv("AIBWT_HOME"); unsetenv("AIBWT_FAKE") }
+        script(stage, "work", 1, reply(.ask, questions: [.init(question: "색?", why: "", options: ["파랑"], recommend: "파랑")]))
+        script(stage, "work", 2, reply()); grade(stage, 1, [.met])
+        let barrack = Barrack(name: "demo", path: stage.folder.path)
+        let model = AppModel(store: stage.store)
+        model.hand("  목표 글\n", criteria: "하나", choices: TaskDefaults(parallel: true), in: barrack)
+        expect(model.tasks.first?.spec.goal == "목표 글" && model.selected == model.tasks.first?.id && model.defaults(for: barrack).parallel, "맡기면 그 일감이 열리고 고른 값을 기억한다")
+        await wait(model) { $0.phase == .waiting }
+        guard let task = model.tasks.first, let question = task.state.open.first else { return expect(false, "앱이 띄운 실행기가 질문까지 간다", model.tasks.first?.state.now ?? "없음") }
+        expect(model.count == 1 && model.waiting(in: barrack) == 1, "내 결정에 하나가 뜬다")
+        model.answer(task, question, "파랑")
+        expect(model.count == 0, "답한 결정은 바로 사라진다")
+        await wait(model) { $0.phase == .done }
+        expect(model.tasks.first?.state.phase == .done, "답하면 끝까지 가고 앱이 안다", model.tasks.first?.state.now ?? "없음")
+        expect(Notifier.line(task.state, model.tasks[0].state) == "일감이 끝났습니다" && Notifier.line(TaskState(phase: .running), task.state) == "결정이 필요합니다", "결정과 끝남만 알린다")
+        model.remove(model.tasks[0])
+        expect(model.tasks.isEmpty && !FileManager.default.fileExists(atPath: stage.store.directory(task.id).path), "지운 일감은 복제본까지 사라진다")
+    }
+
+    @MainActor
+    private func wait(_ model: AppModel, _ isThere: (TaskState) -> Bool) async {
+        for _ in 0..<100 {
+            model.refresh()
+            if let state = model.tasks.first?.state, isThere(state) { return }
+            model.runWhatIsNeeded()
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private func stage(_ name: String, _ files: [String: String] = ["old.txt": "old"]) -> Stage {
+        let home = folder("run-\(name)")
+        setenv("AIBWT_FAKE", home.appendingPathComponent("fake").path, 1)
+        return Stage(home: home, folder: folder("run-\(name)/barrack", files), store: TaskStore(root: home.appendingPathComponent("home")))
+    }
+
+    private func script(_ stage: Stage, _ kind: String, _ number: Int, _ value: some Encodable, shell: String? = nil) {
+        let directory = stage.home.appendingPathComponent("fake/\(kind)")
+        write(String(decoding: (try? JSONEncoder().encode(value)) ?? Data(), as: UTF8.self), directory.appendingPathComponent("\(number).json"))
+        if let shell { write(shell, directory.appendingPathComponent("\(number).sh")) }
+    }
+
+    private func grade(_ stage: Stage, _ number: Int, _ verdicts: [Verdict]) {
+        script(stage, "grade", number, GradeReply(results: verdicts.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거\(number)") }))
+    }
+
+    private func drain(_ stage: Stage) { TaskRunner(store: stage.store, folder: stage.folder.path, program: "/usr/bin/true").drain() }
+    private func state(_ stage: Stage, _ id: String = "t1") -> TaskState { stage.store.load(id)?.state ?? TaskState() }
+    private func seen(_ stage: Stage, _ file: String) -> String { text(stage.home.appendingPathComponent("fake/\(file)")) ?? "" }
+
+    private func wholeTask() {
+        let stage = stage("whole")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        let action = AgentReply.Action(title: "기록", command: "echo ran >> ../ran.txt; echo 출력", why: "")
+        script(stage, "work", 1, reply(.ask, questions: [.init(question: "색?", why: "", options: ["파랑"], recommend: "파랑")], actions: [action]), shell: "echo new > made.txt; rm old.txt")
+        script(stage, "work", 2, reply(.done), shell: "echo 파랑 > color.txt")
+        grade(stage, 1, [.met, .met])
+        drain(stage)
+        var now = state(stage)
+        expect(now.phase == .waiting && now.open.count == 2 && now.session == "sess-1", "나머지를 끝내고 질문과 명령만 남긴다", "\(now.phase) \(now.now)")
+        expect(now.changes.map(\.path) == ["made.txt", "old.txt"], "기다리는 동안에도 바뀐 파일이 보인다", "\(now.changes)")
+        expect(!FileManager.default.fileExists(atPath: stage.home.appendingPathComponent("ran.txt").path), "승인 전에는 명령을 실행하지 않는다")
+        try? stage.store.send(TaskMessage(kind: .answer, decision: "q1", text: "파랑"), to: "t1")
+        try? stage.store.send(TaskMessage(kind: .answer, decision: "a1", text: Decision.approve), to: "t1")
+        drain(stage)
+        now = state(stage)
+        expect(now.phase == .done && now.rounds.count == 1 && now.rounds[0].by == .codex, "답을 받아 이어서 끝내고 다른 쪽이 채점한다", "\(now.phase) \(now.now)")
+        expect(text(stage.home.appendingPathComponent("ran.txt")) == "ran\n", "승인한 명령을 한 번 실행한다")
+        let told = seen(stage, "work/prompt-2")
+        expect(told.contains("답: 파랑") && told.contains("종료 코드 0") && told.contains("| 출력"), "답과 명령의 결과를 에이전트가 받는다", told)
+        expect(seen(stage, "grade/prompt-1").contains("> 종료 코드 0\n> 출력"), "채점자는 앱이 실행한 명령과 결과도 본다", seen(stage, "grade/prompt-1"))
+        expect(seen(stage, "work/args").contains("--resume\nsess-1"), "같은 대화를 이어 간다")
+        expect(!FileManager.default.fileExists(atPath: stage.store.directory("t1").appendingPathComponent("grade").path), "채점용 복제본은 지운다")
+    }
+
+    private func rework() {
+        let stage = stage("rework", ["old.txt": "old", "check.sh": "test -f fixed.txt"])
+        try? stage.store.create(spec(folder: stage.folder.path, client: .codex, check: "sh check.sh"))
+        script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+        script(stage, "work", 2, reply(), shell: "echo x > fixed.txt"); grade(stage, 2, [.met, .unmet])
+        script(stage, "work", 3, reply())
+        script(stage, "grade", 3, GradeReply(results: [Grade(id: "c1", verdict: .met, evidence: "")])); grade(stage, 4, [.met, .met])
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .done && now.rounds.map(\.isMet) == [false, false, true], "확인 명령과 기준을 모두 채울 때까지 다시 시킨다", "\(now.phase) \(now.rounds.map(\.isMet)) \(now.now)")
+        expect(seen(stage, "work/prompt-2").contains("종료 코드 1") && seen(stage, "work/prompt-3").contains("근거2"), "왜 못 채웠는지 에이전트가 받는다")
+        expect(seen(stage, "grade/n").hasPrefix("4"), "빠진 기준이 있는 채점은 다시 시킨다", seen(stage, "grade/n"))
+        expect(seen(stage, "grade/args").contains("== claude"), "Codex가 한 일은 Claude가 채점한다")
+        let toml = "[mcp_servers.mail]\ncommand = \"x\"\n[mcp_servers.mail.env]\nA = \"1\"\n[mcp_servers.\"my.tool\"]\n# [mcp_servers.off]\n[features]\n"
+        expect(CodexServers.names(inTOML: toml) == ["mail", "mail", "my.tool"], "Codex 설정에 적힌 연결 도구를 찾는다", "\(CodexServers.names(inTOML: toml))")
+    }
+
+    private func graderFallsBack() {
+        let stage = stage("fallback")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        script(stage, "work", 1, reply())
+        grade(stage, 2, [.met, .met])
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .done && now.rounds.first?.by == .claude, "채점할 쪽을 쓸 수 없으면 같은 쪽의 새 실행이 채점한다", "\(now.phase) \(now.now)")
+    }
+
+    private func neverTwice() {
+        let stage = stage("crash")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        // Killed right after the approved command started.
+        var state = TaskState(phase: .running, session: "sess-1")
+        state.decisions = [Decision(id: "a1", kind: .command, title: "", detail: "", command: "echo again >> ../ran.txt", answer: Decision.approve, startedAt: .now)]
+        try? stage.store.save(state, of: "t1")
+        script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+        drain(stage)
+        expect(!FileManager.default.fileExists(atPath: stage.home.appendingPathComponent("ran.txt").path), "실행 중에 꺼졌던 명령을 다시 실행하지 않는다")
+        expect(seen(stage, "work/prompt-1").contains("결과를 확인하지 못했다"), "결과를 모른다고 에이전트에게 말한다", seen(stage, "work/prompt-1"))
+    }
+
+    private func stops() {
+        let stage = stage("stop")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        script(stage, "work", 1, reply(), shell: "echo half > half.txt; sleep 30; echo late > late.txt")
+        let store = stage.store
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { try? store.send(TaskMessage(kind: .stop), to: "t1") }
+        let start = Date()
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .stopped && Date().timeIntervalSince(start) < 10, "중지하면 돌고 있는 에이전트가 바로 멈춘다", "\(now.phase) \(Date().timeIntervalSince(start))")
+        expect(now.changes.map(\.path) == ["half.txt"] && now.endedAt != nil, "중지해도 바꾼 파일은 남고 보인다", "\(now.changes)")
+        script(stage, "work", 2, reply()); grade(stage, 1, [.met, .met])
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        expect(state(stage).phase == .done && seen(stage, "work/prompt-2").contains("목표 글"), "다시 시키면 목표와 함께 이어 간다", "\(state(stage).now)")
+    }
+
+    private func limits() {
+        let stage = stage("limit")
+        try? stage.store.create(spec(folder: stage.folder.path, client: .codex))
+        write("echo '{\"type\":\"turn.failed\",\"error\":{\"message\":\"You have hit your usage limit.\"}}'", stage.home.appendingPathComponent("fake/work/1.sh"))
+        drain(stage)
+        expect(state(stage).phase == .paused && state(stage).now.contains("한도"), "한도에 닿으면 멈추고 알린다", state(stage).now)
+        script(stage, "work", 2, reply()); grade(stage, 1, [.met, .met])
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        expect(state(stage).phase == .done, "이어 하기를 누르면 끝까지 간다", state(stage).now)
+    }
+
+    private func queue() {
+        let stage = stage("queue")
+        try? stage.store.create(spec("t1", folder: stage.folder.path)); try? stage.store.create(spec("t2", folder: stage.folder.path))
+        script(stage, "work", 1, reply(.ask, questions: [.init(question: "?", why: "", options: [], recommend: "")]))
+        drain(stage)
+        expect(state(stage, "t1").phase == .waiting && state(stage, "t2").phase == .queued, "앞 일감이 기다리면 뒤 일감은 시작하지 않는다")
+        script(stage, "work", 2, reply()); script(stage, "work", 3, reply())
+        grade(stage, 1, [.met, .met]); grade(stage, 2, [.met, .met])
+        try? stage.store.send(TaskMessage(kind: .answer, decision: "q1", text: "네"), to: "t1")
+        drain(stage)
+        expect(state(stage, "t1").phase == .done && state(stage, "t2").phase == .done, "앞이 끝나면 다음 일감이 이어서 끝난다")
+    }
+
+    private func undoes() {
+        let stage = stage("undo")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        script(stage, "work", 1, reply(), shell: "rm old.txt; echo n > new.txt"); grade(stage, 1, [.met, .met])
+        drain(stage)
+        try? stage.store.send(TaskMessage(kind: .undo), to: "t1")
+        drain(stage)
+        expect(text(stage.folder.appendingPathComponent("old.txt")) == "old" && !FileManager.default.fileExists(atPath: stage.folder.appendingPathComponent("new.txt").path),
+               "끝난 일감을 시작 전으로 되돌린다", "\(state(stage).undo.map { "\($0)" } ?? "nil")")
+        expect(state(stage).undo == UndoResult(restored: 2, skipped: []) && !stage.store.hasMail("t1"), "몇 개를 되돌렸는지 남긴다")
+    }
+
+    private func folderGone() {
+        let stage = stage("gone")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        try? FileManager.default.removeItem(at: stage.folder)
+        drain(stage)
+        expect(state(stage).phase == .paused && !FileManager.default.fileExists(atPath: stage.folder.path), "폴더가 없으면 만들지 않고 멈춘다", state(stage).now)
+    }
+}

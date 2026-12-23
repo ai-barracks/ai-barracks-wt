@@ -36,7 +36,6 @@ enum BoundedProcess {
         }
     }
 
-    static let activationTag = "activation"
     private static let live = LiveGroups()
 
     /// Kills the running groups of `tag` now (new ones may still start).
@@ -78,9 +77,9 @@ enum BoundedProcess {
     /// For a child the caller talks to (stdin pipe): spawn registered under
     /// `tag`; the caller must call `finish(_:)`.
     static func startInteractive(_ executable: URL, _ arguments: [String], cwd: URL, environment: [String: String],
-                                 stdin: Int32, stdout: Int32, tag: String) -> pid_t? {
+                                 stdin: Int32, stdout: Int32, stderr: Int32? = nil, tag: String) -> pid_t? {
         let started = live.start(tag: tag, cancelled: { false }) {
-            spawn(executable, arguments, cwd: cwd, environment: environment, stdin: stdin, stdout: stdout, stderr: nil)
+            spawn(executable, arguments, cwd: cwd, environment: environment, stdin: stdin, stdout: stdout, stderr: stderr)
         }
         if case let .success(pid) = started { return pid }
         return nil

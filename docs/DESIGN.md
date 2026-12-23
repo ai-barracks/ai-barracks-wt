@@ -2,23 +2,51 @@
 
 ## 지키는 것
 
-- **"승인됨"이라고 하지 않는다.** 앱이 아는 것은 "에이전트가 답을 받았다고 적었다"까지다. 모든 줄에 누가 말했는지 붙인다.
-- **답은 대화에서 한다.** 앱은 답을 받지도, 명령을 돌리지도 않는다. "답 머리말 복사"로 어느 질문의 답인지만 알려 준다. 확인을 눌러도 질문은 답이 적힐 때까지 남는다.
-- **일하러 갈 때는 CommandCenter로 간다.** "세션으로 가기"가 `aibcc://session?barrack=…&id=…` 링크로 그 세션을 연다. CommandCenter 2.13보다 낮으면 앱만 앞으로 나온다.
-- **읽기만 한다.** 앱이 쓰는 것은 본 항목의 목록(`~/Library/Application Support/aibwt/seen.json`)과, 사용자가 "켜기"를 눌렀을 때의 `aib defaults set items on`뿐이다.
-- **해석은 aib가 한다.** 앱은 `aib items --all --json`만 읽는다. 세션 파일을 직접 해석하지 않는다.
+- **사람에게는 결정만 돌아간다.** 에이전트가 정할 수 있는 것은 정하고 "알아서 정한 것"에 적는다. 질문은 무관한 일을 모두 끝낸 뒤 모아서 낸다.
+- **제한은 글이 아니라 샌드박스로 한다.** "푸시는 물어보라"고 적기만 했을 때 Claude가 그대로 푸시했다(2026-12-23 시험).
+- **위험한 명령은 앱이 대신, 한 번만 실행한다.** 에이전트의 권한은 풀지 않는다. 실행 전에 "시작함"을 저장하므로 도중에 꺼져도 다시 실행하지 않고, 결과를 모른다고 에이전트에게 알린다. 직접 적은 글은 명령의 승인이 되지 않는다.
+- **"끝났다"는 말은 채점의 시작이다.** 일한 대화와 분리된 새 실행이 복제본에서 채점한다. 기준마다 번호가 있고 하나라도 빠지면 채점으로 치지 않는다.
+- **모르는 것은 모른다고 한다.** 확인 못 한 기준은 사용자에게 확인을 부탁한다.
 
-첫 판에 없는 것: 터미널, 앱 안에서 답하기, 일 만들기·합치기, 모델을 불러 요약하기, "검증 완료" 배지.
+## 구조
+
+| | |
+|---|---|
+| 앱 | `tasks/<id>/spec.json`을 만들고 `inbox/`에 답·중지·되돌리기를 넣는다. 상태는 읽기만 한다 |
+| 실행기 | `WatchTower --runner <폴더>`. 폴더마다 하나(잠금), 별도 프로세스. 상태를 쓰는 것은 실행기뿐이다. 사용자가 정할 것만 남으면 끝난다 |
+| 저장 | `~/Library/Application Support/aibwt/tasks/<id>/`: `state.json`, `before/`(시작 전 복제), `log.jsonl`. 본인만 읽는다(0700) |
+
+```
+대기 → 진행 → 결정 필요 → 진행 → 채점 → 끝남
+                                 └ 미충족 → 진행 (최대 3회) → 결정 필요
+어디서든: 멈춤(한도·오류, "이어 하기"), 중지함
+```
+
+대기와 끝난 상태가 아니면 그 폴더의 자리를 차지한다. 반쯤 고친 파일 위에서 다른 일감이 시작되지 않는다. 앱은 1초마다 상태를 읽고, 할 일이 있는데 실행기가 없으면 띄운다. 그래서 실행기가 끝나는 순간에 보낸 답도 묻히지 않는다.
+
+규칙은 `Runner/TaskFlow.swift`(프로세스 없음), 실행은 `Runner/TaskRun.swift`, 명령줄은 `Runner/ClientCommand.swift`에 있다.
+
+## "맡기기"가 막는 것
+
+| | Claude | Codex |
+|---|---|---|
+| 셸 | 샌드박스(네트워크 없음, 폴더와 임시 폴더만 쓰기, 샌드박스 밖 재시도 금지) | `workspace-write`, 네트워크 없음, 승인 요청 없음 |
+| 파일 도구 | `WatchTower --guard`가 폴더 밖과 `.git`을 막음 | 샌드박스가 함께 막음 |
+| 연결 도구 | `--strict-mcp-config` | 플러그인·앱을 끄고, 설정에 적힌 MCP 서버를 이름으로 끔 |
+
+**막지 못하는 것**: 웹 문서를 읽는 요청의 주소에 내용을 담는 것. 폴더 밖 파일을 읽는 것. 승인한 명령이 하는 일(설치 스크립트 포함).
+
+확인 명령(`check`)은 에이전트가 고쳤을 수 있는 스크립트를 부르므로, 네트워크 없이 홈 폴더에 쓰지 못하게 돌린다. SwiftPM처럼 스스로 샌드박스를 쓰는 도구는 그 안에서 돌지 못해 "확인 못 함"이 된다.
 
 ## 확인
 
 ```bash
-./scripts/package-app.sh                         # dist/aibwt-dev.app (번들 ID가 달라 출시판과 기록이 섞이지 않는다)
-WatchTower --selftest                              # 화면 뒤의 규칙 (창 없음)
-WatchTower --read                                  # 지금 읽히는 것의 수
-WatchTower --snapshot out.png [--light] [--open]   # 예시 자료로 화면을 그림
+./scripts/package-app.sh                                    # dist/aibwt-dev.app (일감을 따로 둔다)
+WatchTower --selftest                                       # 규칙과 실행기. claude·codex는 대역 스크립트
+WatchTower --snapshot out.png --view task|new|decisions|done [--light]
+AIBWT_HOME=<폴더> WatchTower --runner <배럭>                  # 일감을 다른 곳에 두고 실행기만
 ```
 
 ## CommandCenter에서 온 코드
 
-`Sources/WatchTower/Support`(명령 실행, 사용자 PATH, aib JSON, 색과 글꼴)는 [ai-barracks-cc](https://github.com/ai-barracks/ai-barracks-cc)에서 복사했다. 한쪽에서 버그를 고치면 다른 쪽도 확인한다.
+`Support/`(명령 실행, 사용자 PATH, aib JSON, 색과 글꼴)와 `Packaging/MarkdownRenderer`는 [ai-barracks-cc](https://github.com/ai-barracks/ai-barracks-cc)에서 복사했다. 한쪽에서 버그를 고치면 다른 쪽도 확인한다.

@@ -26,6 +26,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/WatchTower"
 cp "$ROOT/Packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp -R "$ROOT/Packaging/MarkdownRenderer" "$APP/Contents/Resources/MarkdownRenderer"
 cp "$ROOT/Packaging/Info.plist" "$APP/Contents/Info.plist"
 set_plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :$1 $3 $2" "$APP/Contents/Info.plist"; }
 set_plist CFBundleExecutable WatchTower string

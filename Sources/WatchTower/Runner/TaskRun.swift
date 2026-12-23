@@ -1,0 +1,265 @@
+import Foundation
+
+/// One task in the runner: carries out the steps `TaskFlow` decides and
+/// saves the state after each, so a crash resumes from the last one.
+final class TaskRun {
+    private let id: String
+    private let store: TaskStore
+    private let program: String
+    private let spec: TaskSpec
+    private var state: TaskState
+    private var lastSave = Date.distantPast
+
+    init?(id: String, store: TaskStore, program: String) {
+        guard let record = store.load(id) else { return nil }
+        self.id = id
+        self.store = store
+        self.program = program
+        spec = record.spec
+        state = record.state
+    }
+
+    private var folder: URL { URL(fileURLWithPath: realPath(spec.folder), isDirectory: true) }
+    private var directory: URL { store.directory(id) }
+    private var snapshot: FolderSnapshot { FolderSnapshot(folder: folder, before: store.snapshot(id)) }
+    private var endsFile: URL { directory.appendingPathComponent("ends.json") }
+
+    // MARK: Messages
+
+    func readMail() {
+        let mail = store.mail(id)
+        guard !mail.isEmpty else { return }
+        let undo = mail.contains { $0.message.kind == .undo }
+        let wasStopped = state.phase == .stopped
+        let wasTerminal = state.phase.isTerminal
+        for (_, message) in mail { state = TaskFlow.apply(message, to: state) }
+        if wasStopped, state.phase == .queued { renewSnapshot() }
+        if !wasTerminal, state.phase.isTerminal { end() } else { save() }
+        // An undo stays until the folder is free (`undoIfAsked`).
+        store.discard(mail.filter { !(undo && $0.message.kind == .undo && state.phase.isTerminal) }.map(\.file))
+    }
+
+    func undoIfAsked() {
+        let asked = store.mail(id).filter { $0.message.kind == .undo }.map(\.file)
+        guard !asked.isEmpty else { return }
+        if state.hasSnapshot, state.undo == nil, let data = try? Data(contentsOf: endsFile),
+           let ends = try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: data) {
+            state.undo = snapshot.undo(state.changes, ends: ends)
+            save()
+        }
+        store.discard(asked)
+    }
+
+    /// Another task holds the folder: putting files back now would mix with it.
+    func refuseUndo() { store.discard(store.mail(id).filter { $0.message.kind == .undo }.map(\.file)) }
+
+    /// Going on with a stopped task: when the folder has changed since, the
+    /// old copy would count other changes as this task's.
+    private func renewSnapshot() {
+        let saved = (try? Data(contentsOf: endsFile)).flatMap { try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: $0) }
+        let changes = snapshot.changes()
+        guard changes != state.changes || snapshot.ends(of: changes) != saved else { return }
+        try? FileManager.default.removeItem(at: snapshot.before)
+        state.hasSnapshot = false
+    }
+
+    // MARK: Steps
+
+    func go() {
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+            state = TaskFlow.paused(state, "배럭 폴더를 찾을 수 없습니다: \(spec.folder)")
+            return save()
+        }
+        if state.startedAt == nil { state.startedAt = .now }
+        if !state.hasSnapshot, state.phase == .queued { state.hasSnapshot = snapshot.take() }
+        while !state.phase.isTerminal, state.phase != .paused {
+            if stopAsked() { return readMail() }
+            runApproved()
+            if stopAsked() { return readMail() }
+            state = TaskFlow.settle(spec, state)
+            if state.phase.isTerminal { break }
+            switch TaskFlow.next(spec, state) {
+            case .rest:
+                state.changes = snapshotChanges()
+                return save()
+            case let .work(prompt): work(prompt)
+            case .grade: grade()
+            }
+        }
+        if state.phase.isTerminal { end() } else { save() }
+    }
+
+    private func stopAsked() -> Bool { store.mail(id).contains { $0.message.kind == .stop } }
+
+    /// Approved commands, once each. "Started" is saved before the command
+    /// runs; one found started without an outcome is never run again.
+    private func runApproved() {
+        guard state.open.isEmpty else { return }
+        for index in state.decisions.indices where state.decisions[index].kind == .command && state.decisions[index].answer == Decision.approve {
+            guard state.decisions[index].outcome == nil, let command = state.decisions[index].command else { continue }
+            guard state.decisions[index].startedAt == nil else {
+                state.decisions[index].outcome = CommandOutcome(exitCode: nil, output: "")
+                save()
+                continue
+            }
+            state.decisions[index].startedAt = .now
+            state.phase = .running
+            state.now = "승인한 명령을 실행하는 중: \(command)"
+            guard saved() else { return pauseUnsaved() }
+            let id = id, store = store
+            state.decisions[index].outcome = ActionRunner.run(command, in: folder) { store.mail(id).contains { $0.message.kind == .stop } }
+            save()
+            if stopAsked() { return }
+        }
+    }
+
+    private func work(_ prompt: String) {
+        state.phase = .running
+        state.now = state.session == nil ? "목표를 읽고 시작하는 중" : "이어서 진행하는 중"
+        // Kept until the agent acts on it: a turn that dies first is told again.
+        state.note = state.session == nil ? nil : prompt
+        guard saved() else { return pauseUnsaved() }
+        let setup = setup(schema: AgentReply.schema, name: "work")
+        let command = ClientCommand.work(spec, session: state.session, prompt: prompt, hasSnapshot: state.hasSnapshot, setup: setup)
+        let process = AgentProcess(client: spec.client, command: command, folder: folder, log: store.log(id),
+                                   replyFile: spec.client == .codex ? setup.reply : nil)
+        let end = process.run(onEvent: { [self] in follow($0) }, stopped: stopCheck())
+        switch end {
+        case .stopped: return
+        case let .limit(resumeAt, message): state = TaskFlow.paused(state, "사용 한도에 닿았습니다. \(message)", resumeAt: resumeAt)
+        case let .failed(message): state = TaskFlow.paused(state, "진행하지 못했습니다. \(message)")
+        case let .reply(data):
+            guard let reply = try? JSONDecoder().decode(AgentReply.self, from: data) else {
+                state = TaskFlow.paused(state, "에이전트의 답을 읽지 못했습니다.")
+                break
+            }
+            state = TaskFlow.take(reply, permission: spec.permission, into: state)
+            state.changes = snapshotChanges()
+        }
+        save()
+    }
+
+    private func follow(_ event: ClientEvent) {
+        if let session = event.session, session != state.session {
+            state.session = session
+            save()
+        }
+        if let activity = event.activity {
+            // The agent has the note once it acts on it.
+            state.note = nil
+            state.now = activity
+            if Date().timeIntervalSince(lastSave) > 1 { save() }
+        }
+    }
+
+    // MARK: Grading
+
+    private func grade() {
+        state.phase = .grading
+        state.changes = snapshotChanges()
+        state.now = "\(spec.grader.label)가 채점하는 중"
+        guard saved() else { return pauseUnsaved() }
+        let copy = directory.appendingPathComponent("grade", isDirectory: true)
+        try? FileManager.default.removeItem(at: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        guard FolderSnapshot.clone(folder, to: copy) || (try? FileManager.default.copyItem(at: folder, to: copy)) != nil else {
+            state = TaskFlow.paused(state, "채점할 복사본을 만들지 못했습니다. 디스크 공간을 확인해 주세요.")
+            return
+        }
+        let id = id, store = store
+        let check = spec.permission == .readOnly ? nil : spec.check.map { command in
+            CheckCommand.run(command, in: copy) { store.mail(id).contains { $0.message.kind == .stop } }
+        }
+        if stopAsked() { return }
+        var problem = ""
+        for client in [spec.grader, spec.grader.other] {
+            switch askGrader(client, in: copy) {
+            case let .success(grades):
+                let round = GradeRound(number: state.rounds.count + 1, by: client, at: .now, grades: grades, check: check)
+                state = TaskFlow.take(round, spec: spec, into: state)
+                return save()
+            case let .failure(failure):
+                if failure.isStop { return }
+                problem = failure.message
+            }
+        }
+        state = TaskFlow.paused(state, "채점하지 못했습니다. \(problem)")
+    }
+
+    private struct GraderFailure: Error { let message: String; var isStop = false }
+
+    /// A grading that skips a criterion is asked again once.
+    private func askGrader(_ client: Client, in copy: URL) -> Result<[Grade], GraderFailure> {
+        let setup = setup(schema: GradeReply.schema, name: "grade")
+        let prompt = Prompts.grade(spec, state: state, before: state.hasSnapshot ? snapshot.before.path : nil)
+        var message = "\(client.label)의 채점에 빠진 기준이 있습니다."
+        for _ in 0..<2 {
+            let process = AgentProcess(client: client, command: .grade(by: client, prompt: prompt, setup: setup), folder: copy,
+                                       log: directory.appendingPathComponent("grade.jsonl"), replyFile: client == .codex ? setup.reply : nil)
+            switch process.run(onEvent: { _ in }, stopped: stopCheck()) {
+            case .stopped: return .failure(GraderFailure(message: "", isStop: true))
+            case let .limit(_, text), let .failed(text): return .failure(GraderFailure(message: "\(client.label): \(text)"))
+            case let .reply(data):
+                if let grades = (try? JSONDecoder().decode(GradeReply.self, from: data))?.covering(spec.gradedCriteria) { return .success(grades) }
+                message = "\(client.label)의 채점에 빠진 기준이 있습니다."
+            }
+        }
+        return .failure(GraderFailure(message: message))
+    }
+
+    // MARK: Helpers
+
+    /// The inbox is a folder read; once a second is often enough.
+    private func stopCheck() -> () -> Bool {
+        var last = Date.distantPast
+        return { [self] in
+            guard Date().timeIntervalSince(last) > 0.7 else { return false }
+            last = .now
+            return stopAsked()
+        }
+    }
+
+    private func setup(schema: String, name: String) -> ClientCommand.Setup {
+        let file = directory.appendingPathComponent("\(name)-schema.json")
+        try? Data(schema.utf8).write(to: file, options: .atomic)
+        let servers = spec.client == .codex && spec.permission != .full && name == "work" ? CodexServers.names(in: folder) : []
+        return ClientCommand.Setup(schema: file, reply: directory.appendingPathComponent("\(name)-reply.json"), program: program, codexServers: servers)
+    }
+
+    private func snapshotChanges() -> [FileChange] { state.hasSnapshot ? snapshot.changes() : [] }
+
+    private func end() {
+        state.changes = snapshotChanges()
+        state.endedAt = .now
+        if state.hasSnapshot, let data = try? JSONEncoder().encode(snapshot.ends(of: state.changes)) { try? data.write(to: endsFile, options: .atomic) }
+        save()
+    }
+
+    private func save() { _ = saved() }
+
+    private func saved() -> Bool {
+        lastSave = .now
+        return (try? store.save(state, of: id)) != nil
+    }
+
+    private func pauseUnsaved() { state = TaskFlow.paused(state, "상태를 저장하지 못했습니다. 디스크 공간을 확인해 주세요.") }
+}
+
+/// The MCP servers written in Codex's config, which have to be turned off by
+/// name. Those that plugins bring (`codex mcp list` shows them too) go with
+/// `--disable plugins`; naming one is a config error.
+enum CodexServers {
+    static func names(in folder: URL) -> [String] {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex"
+        let files = [URL(fileURLWithPath: home).appendingPathComponent("config.toml"), folder.appendingPathComponent(".codex/config.toml")]
+        return Array(Set(files.flatMap { names(inTOML: (try? String(contentsOf: $0, encoding: .utf8)) ?? "") })).sorted()
+    }
+
+    /// Without quotes: `-c` splits its key at dots and keeps quotes as text.
+    static func names(inTOML text: String) -> [String] {
+        text.components(separatedBy: .newlines).compactMap { line in
+            guard let range = line.range(of: #"^\s*\[mcp_servers\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)"#, options: .regularExpression) else { return nil }
+            return line[range].range(of: "mcp_servers.").map { line[$0.upperBound..<range.upperBound].trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+        }
+    }
+}

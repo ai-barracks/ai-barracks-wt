@@ -1,0 +1,222 @@
+import Foundation
+
+extension Checks {
+    func specs() {
+        expect(Criterion.list(from: "- 하나\n\n2. 둘\n  * 셋  ") == [Criterion(id: "c1", text: "하나"), Criterion(id: "c2", text: "둘"), Criterion(id: "c3", text: "셋")],
+               "채점 기준: 줄마다 하나, 글머리표와 빈 줄은 뺀다", "\(Criterion.list(from: "- 하나\n\n2. 둘\n  * 셋  "))")
+        expect(Criterion.list(from: "200ms 아래로 나온다").first?.text == "200ms 아래로 나온다", "숫자로 시작하는 기준을 번호로 보지 않는다")
+        expect(spec(criteria: "").gradedCriteria.count == 1, "기준을 비워도 채점할 것이 하나는 있다")
+        let data = try? JSONEncoder().encode(spec())
+        expect(data.flatMap { try? JSONDecoder().decode(TaskSpec.self, from: $0) } == spec(), "일감은 저장했다 읽어도 같다")
+    }
+
+    func replies() {
+        for (name, schema) in [("일", AgentReply.schema), ("채점", GradeReply.schema)] {
+            expect((try? JSONSerialization.jsonObject(with: Data(schema.utf8))) != nil, "\(name) 응답 양식이 올바른 JSON이다")
+        }
+        let grades = [Grade(id: "c2", verdict: .met, evidence: ""), Grade(id: "c1", verdict: .unmet, evidence: "")]
+        let criteria = Criterion.list(from: "하나\n둘")
+        expect(GradeReply(results: grades).covering(criteria)?.map(\.id) == ["c1", "c2"], "채점은 기준 순서로 놓인다")
+        expect(GradeReply(results: [grades[0]]).covering(criteria) == nil, "빠진 기준이 있으면 채점으로 치지 않는다")
+        expect(GradeReply(results: grades + [grades[0]]).covering(criteria) == nil, "같은 기준을 두 번 답하면 채점으로 치지 않는다")
+    }
+
+    func commands() {
+        let setup = ClientCommand.Setup(schema: URL(fileURLWithPath: "/s.json"), reply: URL(fileURLWithPath: "/r.json"), program: "/App's/WatchTower", codexServers: ["mail"])
+        func work(_ client: Client, _ permission: Permission, session: String? = nil, parallel: Bool = false) -> [String] {
+            ClientCommand.work(spec(client: client, permission: permission, parallel: parallel), session: session, prompt: "일", hasSnapshot: true, setup: setup).arguments
+        }
+        let bypass = ["--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"]
+        for client in Client.allCases {
+            for session in [nil, "s1"] as [String?] {
+                expect(!work(client, .entrust, session: session).contains(where: bypass.contains), "\(client.label) 맡기기는 샌드박스를 끄지 않는다 (재개: \(session != nil))")
+                expect(!work(client, .readOnly, session: session).contains(where: bypass.contains), "\(client.label) 읽기만은 샌드박스를 끄지 않는다 (재개: \(session != nil))")
+                expect(work(client, .full, session: session).contains(where: bypass.contains), "\(client.label) 모두 허용만 우회한다 (재개: \(session != nil))")
+            }
+        }
+        let resumed = work(.codex, .entrust, session: "s1")
+        expect(resumed.contains("sandbox_mode=\"workspace-write\"") && resumed.contains("sandbox_workspace_write.network_access=false"), "Codex는 이어 갈 때도 샌드박스를 다시 지정한다")
+        expect(resumed.contains("mcp_servers.mail.enabled=false") && resumed.suffix(2) == ["s1", "-"], "Codex의 연결 도구를 끄고, 대화 ID와 글이 맨 뒤에 온다", "\(resumed.suffix(3))")
+        let dotted = ClientCommand.work(spec(client: .codex), session: nil, prompt: "", hasSnapshot: true, setup: ClientCommand.Setup(schema: setup.schema, reply: setup.reply, program: "", codexServers: ["my.tool"])).arguments
+        expect(dotted.contains("--ignore-user-config") && !dotted.contains { $0.contains("my.tool") }, "이름에 점이 든 연결 도구가 있으면 사용자 설정째 뺀다")
+        expect(!resumed.contains("--no-subagents"), "Codex resume에 없는 옵션을 넘기지 않는다")
+        let claude = work(.claude, .entrust)
+        let settings = claude.firstIndex(of: "--settings").map { claude[$0 + 1] } ?? ""
+        expect(settings.contains("\"allowUnsandboxedCommands\":false") && settings.contains("\"failIfUnavailable\":true"), "Claude의 샌드박스는 못 켜면 멈춘다")
+        expect(settings.contains("--guard") && settings.contains("'\\\\''"), "폴더 검사 명령은 작은따옴표가 든 경로도 견딘다", settings)
+        expect(!claude.joined(separator: " ").contains("Agent") && work(.claude, .entrust, parallel: true).joined(separator: " ").contains("Agent"), "병렬을 켤 때만 서브에이전트를 준다")
+        expect(!work(.claude, .readOnly).joined(separator: " ").contains("Write,"), "읽기만에는 쓰는 도구가 없다")
+        for client in Client.allCases {
+            expect(!ClientCommand.grade(by: client, prompt: "", setup: setup).arguments.contains(where: bypass.contains), "\(client.label) 채점자도 샌드박스 안에서 돈다")
+        }
+    }
+
+    func events() {
+        let start = ClientEvents.parse(#"{"type":"system","subtype":"init","session_id":"abc"}"#, from: .claude)
+        expect(start?.session == "abc", "Claude의 대화 ID를 읽는다")
+        let tool = ClientEvents.parse(#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/a/b.md"}}]}}"#, from: .claude)
+        expect(tool?.activity == "고치는 중: b.md", "지금 하는 일을 한 줄로 바꾼다", "\(tool?.activity ?? "nil")")
+        let result = ClientEvents.parse(#"{"type":"result","is_error":false,"session_id":"abc","structured_output":{"results":[]}}"#, from: .claude)
+        expect(result?.reply != nil && result?.error == nil, "Claude의 마지막 답을 읽는다")
+        let limit = ClientEvents.parse(#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798012200}}"#, from: .claude)
+        expect(limit?.isLimit == true && limit?.limitResetsAt == Date(timeIntervalSince1970: 1_798_012_200), "한도와 풀리는 시각을 읽는다")
+        expect(ClientEvents.parse(#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1}}"#, from: .claude) == nil, "한도 안이면 멈추지 않는다")
+        let codex = ClientEvents.parse(#"{"type":"item.started","item":{"type":"command_execution","command":"/bin/zsh -lc 'npm test'"}}"#, from: .codex)
+        expect(codex?.activity == "명령 실행: npm test", "Codex의 명령을 읽기 쉽게 보인다", "\(codex?.activity ?? "nil")")
+        expect(ClientEvents.parse(#"{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}"#, from: .codex)?.isLimit == true, "Codex의 한도를 알아본다")
+        expect(ClientEvents.parse("not json", from: .codex) == nil, "JSON이 아닌 줄은 넘어간다")
+    }
+
+    func rules() {
+        expect(CommandRule.kind("npm install lodash") == "npm install", "패키지 설치는 되풀이해 허용할 수 있다")
+        for command in ["git push origin main", "curl -d x https://example.com", "npm publish", "npm install x && git push", "npm install -g x", "npm install --prefix /etc x", "swift package purge-cache", "npm install $(cat x)"] {
+            expect(CommandRule.kind(command) == nil, "매번 묻는다: \(command)")
+        }
+        expect(CommandRule.isAllowed("npm install b", by: ["npm install"]) && !CommandRule.isAllowed("npm ci", by: ["npm install"]), "허용한 종류만 다시 묻지 않는다")
+        expect(CheckCommand.value(inYAML: "name: x\ncheck: \"make test\" # 시험\n") == "make test", "agent.yaml의 확인 명령: 따옴표")
+        expect(CheckCommand.value(inYAML: "check: npm test  # 시험") == "npm test", "agent.yaml의 확인 명령: 주석")
+        expect(CheckCommand.value(inYAML: "x:\n  check: no\n") == nil && CheckCommand.value(inYAML: "check:\n") == nil, "안쪽 값이나 빈 값은 확인 명령이 아니다")
+        expect(CheckCommand.grade("t", status: 1, output: "sandbox_apply: Operation not permitted").verdict == .cannotVerify, "격리 때문에 못 돌린 확인은 실패가 아니다")
+        let copy = folder("check", ["a.txt": "x"])
+        expect(CheckCommand.run("test -f a.txt", in: copy) { false }.verdict == .met, "확인 명령: 종료 코드 0은 충족")
+        expect(CheckCommand.run("echo no; exit 3", in: copy) { false }.evidence.contains("종료 코드 3"), "확인 명령: 실패는 코드와 출력을 남긴다")
+        let outside = NSHomeDirectory() + "/.aibwt-check-\(UUID().uuidString.prefix(6))"
+        _ = CheckCommand.run("touch \(ShellQuote.quote(outside))", in: copy) { false }
+        expect(!FileManager.default.fileExists(atPath: outside), "확인 명령은 사용자의 다른 파일을 쓰지 못한다")
+        try? FileManager.default.removeItem(atPath: outside)
+    }
+
+    func guards() {
+        let root = folder("guard/barrack", ["a.txt": "x"]), out = folder("guard/out")
+        try? FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: out)
+        try? FileManager.default.createSymbolicLink(at: root.appendingPathComponent("dangling"), withDestinationURL: out.appendingPathComponent("none"))
+        func allows(_ path: String) -> Bool { FolderGuard.allows(path, folder: root.path, base: root.path) }
+        expect(allows("a.txt") && allows(root.path + "/new/deep/b.txt"), "폴더 안의 파일은 고칠 수 있다")
+        for path in ["../x.txt", root.path + "/../x.txt", "/etc/hosts", "~/x.txt", "link/x.txt", "dangling", root.path + "-other/x", ".git/hooks/pre-commit", root.path] {
+            expect(!allows(path), "막는다: \(path.replacingOccurrences(of: root.path, with: "<배럭>"))")
+        }
+        expect(FolderGuard.run(folder: root.path, input: Data("{}".utf8)).contains("deny"), "경로를 모르면 막는다")
+        let inside = #"{"cwd":"\#(root.path)","tool_input":{"file_path":"a.txt"}}"#
+        expect(FolderGuard.run(folder: root.path, input: Data(inside.utf8)) == "{}", "안쪽이면 아무 말도 하지 않는다")
+    }
+
+    func snapshots() {
+        let root = folder("snap/work", ["keep.txt": "k", "edit.txt": "old", "gone.txt": "g", "sub/in.txt": "i", "sessions/s.md": "s", ".git/HEAD": "h"])
+        let out = folder("snap/out", ["x.txt": "밖"])
+        let snapshot = FolderSnapshot(folder: root, before: scratch.appendingPathComponent("snap/before"))
+        guard snapshot.take() else { return expect(false, "폴더를 복제한다") }
+        expect(snapshot.changes().isEmpty, "막 복제한 폴더는 달라진 것이 없다", "\(snapshot.changes())")
+        write("new", root.appendingPathComponent("edit.txt")); write("a", root.appendingPathComponent("made/deep/new.txt"))
+        write("s2", root.appendingPathComponent("sessions/s.md")); write("h2", root.appendingPathComponent(".git/HEAD"))
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("gone.txt"))
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("sub"))
+        let changes = snapshot.changes()
+        expect(changes.map { "\($0.kind.rawValue) \($0.path)" } == ["modified edit.txt", "deleted gone.txt", "added made/deep/new.txt", "deleted sub/in.txt"],
+               "추가·수정·삭제를 찾고 git과 세션 기록은 뺀다", "\(changes)")
+        let ends = snapshot.ends(of: changes)
+        write("user", root.appendingPathComponent("gone.txt"))
+        try? FileManager.default.createSymbolicLink(at: root.appendingPathComponent("sub"), withDestinationURL: out)
+        let undo = snapshot.undo(changes, ends: ends)
+        expect(text(root.appendingPathComponent("edit.txt")) == "old" && !FileManager.default.fileExists(atPath: root.appendingPathComponent("made").path), "되돌리면 고친 것은 예전대로, 만든 것은 폴더째 사라진다")
+        expect(text(root.appendingPathComponent("gone.txt")) == "user" && undo.skipped.contains("gone.txt"), "끝난 뒤 다시 바뀐 파일은 덮지 않고 알린다", "\(undo)")
+        expect(undo.skipped.contains("sub/in.txt") && !FileManager.default.fileExists(atPath: out.appendingPathComponent("in.txt").path), "링크를 따라 폴더 밖에 쓰지 않는다", "\(undo)")
+        expect(text(root.appendingPathComponent("sessions/s.md")) == "s2", "세션 기록은 되돌리지 않는다")
+    }
+
+    func stores() {
+        let store = TaskStore(root: scratch.appendingPathComponent("store"))
+        try? store.create(spec("b")); try? store.create(spec("a"))
+        expect(store.all().map(\.id) == ["a", "b"] && store.load("a")?.state.phase == .queued, "맡긴 순서대로 읽고, 상태가 없으면 대기다")
+        write("{", store.directory("a").appendingPathComponent("state.json"))
+        expect(store.load("a")?.state.phase == .paused, "상태가 깨진 일감은 처음부터 다시 하지 않고 멈춘다")
+        try? store.send(TaskMessage(kind: .answer, decision: "q1", text: "첫째", at: Date(timeIntervalSince1970: 1)), to: "b")
+        try? store.send(TaskMessage(kind: .stop, at: Date(timeIntervalSince1970: 2)), to: "b")
+        let mail = store.mail("b")
+        expect(mail.map(\.message.kind) == [.answer, .stop] && store.hasMail("b"), "메시지는 보낸 순서로, 지울 때까지 남는다")
+        store.discard(mail.map(\.file))
+        expect(!store.hasMail("b"), "받아들인 메시지는 사라진다")
+        let mode = (try? FileManager.default.attributesOfItem(atPath: store.root.path))?[.posixPermissions] as? Int
+        expect(mode == 0o700, "배럭의 복제본이 있는 폴더는 본인만 읽는다", "\(mode ?? 0)")
+        let locks = scratch.appendingPathComponent("locks"), place = folder("locked")
+        let link = scratch.appendingPathComponent("locked-link")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: place)
+        var lock = FolderLock(folder: place.path, in: locks)
+        expect(lock != nil && FolderLock.isHeld(link.path, in: locks), "다른 이름으로 불러도 같은 폴더면 잠겨 있다")
+        lock = nil
+        expect(lock == nil && !FolderLock.isHeld(place.path, in: locks), "실행기가 끝나면 풀린다")
+    }
+
+    func documents() {
+        let root = folder("docs", ["RULES.md": "a", "sessions/s.md": "- **Task**: 할 일\n- **Client**: Codex CLI\n- **Started**: 2026-12-23 10:00\n", "sessions/empty.md": "- **Task**: (pending)\n",
+                                   "agent.yaml": "name: x\napproval: all  # 모두\n", "wiki/topics/a.md": "x", "wiki/topics/b.md": "x",
+                                   "wiki/Index.md": "| Topic | File | Updated | Summary |\n|---|---|---|---|\n| 나 | [b](topics/b.md) | 12-23 | 요약 |\n| 밖 | [c](../../x.md) | 1 | 2 |\n"])
+        let rules = root.appendingPathComponent("RULES.md")
+        expect(BarrackDocument.isEditable(rules, in: root) && !BarrackDocument.isEditable(root.appendingPathComponent("sessions/s.md"), in: root), "룰은 고칠 수 있고 세션 기록은 읽기만 한다")
+        expect(BarrackDocument.save("b", original: "a", to: rules) == .saved && BarrackDocument.save("c", original: "a", to: rules) == .conflict && text(rules) == "b", "편집하는 동안 바뀐 파일은 덮지 않는다")
+        expect(WikiTopic.all(in: root).map(\.name) == ["나", "a"], "위키는 Index 순서대로, 빠진 파일은 뒤에", "\(WikiTopic.all(in: root).map(\.name))")
+        expect(SessionNote.all(in: root).map(\.task) == ["할 일"], "할 일이 적힌 세션만 히스토리에 나온다")
+        expect(BarrackDocument.display("a\n<!-- 숨김\n둘 -->\nb") == "a\nb", "aib의 안내 주석은 보이지 않는다")
+        let barrack = Barrack(name: "x", path: root.path)
+        expect(barrack.asksForAll && barrack.check == nil, "승인 방식이 all인 배럭을 알아본다")
+        expect(TaskDefaults(client: .claude).grader(installed: [.claude]) == .claude && TaskDefaults(client: .claude).grader(installed: [.claude, .codex]) == .codex
+            && TaskDefaults(client: .claude, sameGrader: true).grader(installed: [.claude, .codex]) == .claude, "채점은 다른 쪽이, 없거나 원하면 같은 쪽이 한다")
+    }
+
+    func flows() {
+        let question = AgentReply.Question(question: "색?", why: "취향", options: ["파랑"], recommend: "파랑")
+        let push = AgentReply.Action(title: "올리기", command: "git push", why: "목표")
+        var state = TaskFlow.take(reply(.ask, questions: [question], actions: [push]), permission: .entrust, into: TaskState(phase: .running, session: "s"))
+        expect(state.phase == .waiting && state.open.map(\.id) == ["q1", "a1"], "질문과 명령이 결정으로 남는다", "\(state.open.map(\.id))")
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "q1", text: "파랑"), to: state)
+        expect(TaskFlow.next(spec(), state) == .rest, "하나라도 남으면 기다린다")
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "a1", text: Decision.deny), to: state)
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: "a1", text: Decision.approve), to: state)
+        expect(state.decisions.last?.answer == Decision.deny, "한 번 답한 것은 바뀌지 않는다")
+        state = TaskFlow.settle(spec(), state)
+        expect(state.answered.count == 2 && state.note?.contains("답: 파랑") == true && state.note?.contains("실행하지 않기로") == true, "답이 다음 글에 담긴다", state.note ?? "nil")
+        let auto = TaskFlow.take(reply(.ask, actions: [push]), permission: .full, into: TaskState(phase: .running))
+        expect(auto.open.isEmpty && !auto.gradeNext, "모두 허용은 명령을 묻지 않는다")
+        expect(TaskFlow.take(reply(.blocked), permission: .entrust, into: TaskState(phase: .running)).open.first?.kind == .blocked, "막히면 사용자에게 묻는다")
+        grading()
+        let stopped = TaskFlow.apply(TaskMessage(kind: .stop), to: state)
+        expect(stopped.phase == .stopped && TaskFlow.apply(TaskMessage(kind: .resume), to: stopped).phase == .queued, "중지한 일감은 다시 줄을 선다")
+        needs()
+    }
+
+    private func grading() {
+        func round(_ verdicts: [Verdict], check: Grade? = nil) -> GradeRound {
+            GradeRound(number: 1, by: .codex, at: .now, grades: verdicts.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거") }, check: check)
+        }
+        let running = TaskState(phase: .grading, session: "s", gradeNext: true)
+        expect(TaskFlow.take(round([.met, .met]), spec: spec(), into: running).phase == .done, "모두 충족하면 끝난다")
+        let failedCheck = Grade(id: "check", verdict: .unmet, evidence: "코드 1")
+        expect(TaskFlow.take(round([.met, .met], check: failedCheck), spec: spec(), into: running).phase != .done, "확인 명령이 실패하면 끝나지 않는다")
+        var state = running
+        for _ in 0..<2 { state = TaskFlow.take(round([.met, .unmet]), spec: spec(), into: state) }
+        expect(state.open.isEmpty && state.note?.contains("c2 둘: 미충족") == true, "미충족이면 근거와 함께 다시 시킨다", state.note ?? "nil")
+        state = TaskFlow.take(round([.met, .unmet]), spec: spec(), into: state)
+        expect(state.phase == .waiting && state.open.first?.kind == .unmet, "세 번 뒤에는 사용자에게 묻는다")
+        let more = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: state.open[0].id, text: Decision.retry), to: state))
+        expect(more.roundsUsed == 0 && more.note != nil, "더 시키면 횟수를 새로 센다")
+        let end = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: state.open[0].id, text: Decision.finish), to: state))
+        expect(end.phase == .done && end.rounds.last?.isMet == false, "여기서 끝내도 못 채운 기준은 그대로 남는다")
+        let unsure = TaskFlow.take(round([.met, .cannotVerify]), spec: spec(), into: running)
+        expect(unsure.phase == .waiting && unsure.open.first?.kind == .confirm, "확인 못 한 것은 다시 시키지 않고 사용자에게 보인다")
+        let seen = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: unsure.open[0].id, text: Decision.confirmed), to: unsure))
+        expect(seen.phase == .done && seen.rounds.last?.isMet == true, "사용자가 확인하면 끝난다")
+        let wrong = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: unsure.open[0].id, text: "글자가 작아요"), to: unsure))
+        expect(wrong.phase != .done && wrong.note?.contains("글자가 작아요") == true, "사용자가 아니라고 하면 그 말로 다시 시킨다")
+    }
+
+    private func needs() {
+        func record(_ id: String, _ phase: Phase, open: Bool = false) -> TaskRecord {
+            var state = TaskState(phase: phase)
+            if open { state.decisions = [Decision(id: "q", kind: .question, title: "", detail: "")] }
+            return TaskRecord(spec: spec(id), state: state)
+        }
+        expect(RunnerNeed.folders([record("a", .waiting, open: true), record("b", .queued)]) { _ in false }.isEmpty, "결정을 기다리는 동안 같은 폴더의 다음 일감은 시작하지 않는다")
+        expect(RunnerNeed.folders([record("a", .waiting, open: true)]) { _ in true }.count == 1, "답이 오면 실행기가 필요하다")
+        expect(RunnerNeed.folders([record("a", .running)]) { _ in false }.count == 1, "돌다 만 일감은 이어서 돌린다")
+        expect(RunnerNeed.folders([record("a", .done), record("b", .paused)]) { _ in false }.isEmpty, "멈춘 일감은 저절로 다시 돌지 않는다")
+    }
+}

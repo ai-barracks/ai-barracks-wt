@@ -1,0 +1,153 @@
+import CryptoKit
+import Foundation
+
+/// What the user tells a running or waiting task. One file each; the runner
+/// takes it in once and deletes it.
+struct TaskMessage: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case answer, stop, resume, undo }
+
+    let kind: Kind
+    var decision: String?
+    var text: String?
+    /// With an approved command: same kind of command again in this task.
+    var always: Bool?
+    var at: Date = .now
+}
+
+struct TaskRecord: Equatable, Sendable, Identifiable {
+    let spec: TaskSpec
+    let state: TaskState
+    var id: String { spec.id }
+}
+
+/// `tasks/<id>/`: spec.json (app, once), state.json (runner), inbox/ (app →
+/// runner), before/ (the folder as it was), log.jsonl (the client's events).
+/// Private to the user (0700): it holds a copy of the barrack.
+struct TaskStore: Sendable {
+    let root: URL
+
+    static var standard: TaskStore {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // The dev build and a bare binary keep their own tasks.
+        let name = Bundle.main.bundleIdentifier == TowerInfo.releaseID ? "aibwt" : "aibwt-dev"
+        let override = ProcessInfo.processInfo.environment["AIBWT_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return TaskStore(root: override ?? support.appendingPathComponent(name, isDirectory: true))
+    }
+
+    var tasks: URL { root.appendingPathComponent("tasks", isDirectory: true) }
+    func directory(_ id: String) -> URL { tasks.appendingPathComponent(id, isDirectory: true) }
+    func snapshot(_ id: String) -> URL { directory(id).appendingPathComponent("before", isDirectory: true) }
+    func log(_ id: String) -> URL { directory(id).appendingPathComponent("log.jsonl") }
+    private func inbox(_ id: String) -> URL { directory(id).appendingPathComponent("inbox", isDirectory: true) }
+
+    func create(_ spec: TaskSpec) throws {
+        let private700: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: private700)
+        try FileManager.default.createDirectory(at: inbox(spec.id), withIntermediateDirectories: true, attributes: private700)
+        try write(spec, to: directory(spec.id).appendingPathComponent("spec.json"))
+    }
+
+    func save(_ state: TaskState, of id: String) throws {
+        var state = state
+        state.updatedAt = .now
+        try write(state, to: directory(id).appendingPathComponent("state.json"))
+    }
+
+    /// nil when the spec is missing or unreadable. A task without a state
+    /// has not been picked up yet.
+    func load(_ id: String) -> TaskRecord? {
+        guard let spec = read(TaskSpec.self, directory(id).appendingPathComponent("spec.json")) else { return nil }
+        let file = directory(id).appendingPathComponent("state.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return TaskRecord(spec: spec, state: TaskState()) }
+        guard let state = read(TaskState.self, file) else {
+            // Never start over on files a half-known task already changed.
+            var broken = TaskState()
+            broken.phase = .paused
+            broken.now = "이 일감의 상태를 읽지 못했습니다."
+            return TaskRecord(spec: spec, state: broken)
+        }
+        return TaskRecord(spec: spec, state: state)
+    }
+
+    /// Oldest first (ids start with the time).
+    func all() -> [TaskRecord] {
+        let ids = (try? FileManager.default.contentsOfDirectory(atPath: tasks.path)) ?? []
+        return ids.sorted().compactMap(load)
+    }
+
+    func send(_ message: TaskMessage, to id: String) throws {
+        let stamp = String(format: "%020.6f", message.at.timeIntervalSince1970)
+        try write(message, to: inbox(id).appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(8)).json"))
+    }
+
+    func hasMail(_ id: String) -> Bool { !letters(id).isEmpty }
+
+    /// The waiting messages, oldest first. They stay until `discard`: the
+    /// runner deletes one only after the state it led to is saved.
+    func mail(_ id: String) -> [(file: URL, message: TaskMessage)] {
+        letters(id).compactMap { file in
+            guard let message = read(TaskMessage.self, file) else {
+                try? FileManager.default.removeItem(at: file)
+                return nil
+            }
+            return (file, message)
+        }
+    }
+
+    func discard(_ files: [URL]) { files.forEach { try? FileManager.default.removeItem(at: $0) } }
+
+    func remove(_ id: String) throws { try FileManager.default.removeItem(at: directory(id)) }
+
+    private func letters(_ id: String) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: inbox(id), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func write(_ value: some Encodable, to file: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(value).write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, _ file: URL) -> T? {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+}
+
+/// One runner per real folder, whichever app or build started it.
+final class FolderLock {
+    private let descriptor: Int32
+
+    /// nil when another runner has it. The kernel drops it with the process.
+    init?(folder: String, in directory: URL = FolderLock.shared) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = open(Self.file(folder, in: directory).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard file >= 0 else { return nil }
+        guard flock(file, LOCK_EX | LOCK_NB) == 0 else { close(file); return nil }
+        descriptor = file
+    }
+
+    deinit { close(descriptor) }
+
+    static func isHeld(_ folder: String, in directory: URL = FolderLock.shared) -> Bool {
+        FileManager.default.fileExists(atPath: file(folder, in: directory).path) && FolderLock(folder: folder, in: directory) == nil
+    }
+
+    static var shared: URL {
+        if let home = ProcessInfo.processInfo.environment["AIBWT_HOME"] { return URL(fileURLWithPath: home).appendingPathComponent("locks") }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("aibwt/locks", isDirectory: true)
+    }
+
+    private static func file(_ folder: String, in directory: URL) -> URL {
+        let hash = SHA256.hash(data: Data(realPath(folder).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(hash + ".lock")
+    }
+}
+
+/// The folder without symlinks, `..` and case differences.
+func realPath(_ path: String) -> String {
+    guard let resolved = realpath(path, nil) else { return URL(fileURLWithPath: path).standardizedFileURL.path }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}

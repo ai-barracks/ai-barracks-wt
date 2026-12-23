@@ -1,0 +1,153 @@
+import Foundation
+
+/// The rules of a task without any process: what a message, a reply and a
+/// grading do to its state, and what comes next.
+enum TaskFlow {
+    static let maxRounds = 3
+
+    enum Step: Equatable { case work(String), grade, rest }
+
+    // MARK: What the user said
+
+    static func apply(_ message: TaskMessage, to state: TaskState) -> TaskState {
+        var state = state
+        switch message.kind {
+        case .answer:
+            guard let index = state.decisions.firstIndex(where: { $0.id == message.decision && $0.answer == nil }),
+                  let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return state }
+            state.decisions[index].answer = text
+            if message.always == true, text == Decision.approve, let kind = state.decisions[index].command.flatMap(CommandRule.kind), !state.allowed.contains(kind) {
+                state.allowed.append(kind)
+            }
+        case .stop:
+            guard !state.phase.isTerminal else { return state }
+            state.phase = .stopped
+            state.now = "중지했습니다. 지금까지 바꾼 파일은 그대로 있습니다."
+            state.decisions = []
+        case .resume:
+            if state.phase == .paused { state.phase = .running; state.resumeAt = nil }
+            if state.phase == .stopped { state.phase = .queued; state.note = nil; state.undo = nil; state.endedAt = nil }
+        case .undo: break
+        }
+        return state
+    }
+
+    /// What to do with a task that holds the folder or was just picked up.
+    static func next(_ spec: TaskSpec, _ state: TaskState) -> Step {
+        guard state.open.isEmpty else { return .rest }
+        if state.gradeNext { return .grade }
+        if state.session == nil { return .work(Prompts.start(spec)) }
+        if let note = state.note { return .work(note) }
+        return .work(Prompts.goOn(spec))
+    }
+
+    /// Takes in fully answered decisions: confirms and "여기서 끝내기" settle
+    /// here; everything else becomes the next prompt.
+    static func settle(_ spec: TaskSpec, _ state: TaskState) -> TaskState {
+        guard !state.decisions.isEmpty, state.open.isEmpty else { return state }
+        var state = state
+        let decided = state.decisions
+        state.answered += decided
+        state.decisions = []
+        if decided.contains(where: { [.unmet, .blocked].contains($0.kind) && $0.answer == Decision.finish }) {
+            return finished(state, "여기서 끝내기로 했습니다.")
+        }
+        guard decided.contains(where: { $0.kind == .confirm || $0.kind == .unmet }), var round = state.rounds.last else {
+            let retry = decided.allSatisfy { $0.kind == .blocked && $0.answer == Decision.retry }
+            state.note = retry ? Prompts.goOn(spec) : Prompts.answers(decided)
+            return state
+        }
+        state.roundsUsed = 0
+        let confirmed = Set(decided.filter { $0.kind == .confirm && $0.answer == Decision.confirmed }.compactMap(\.criterion))
+        let grades = round.grades.map { confirmed.contains($0.id) ? Grade(id: $0.id, verdict: .met, evidence: "사용자가 직접 확인했습니다.") : $0 }
+        let check = round.check.map { confirmed.contains($0.id) ? Grade(id: $0.id, verdict: .met, evidence: "사용자가 확인했습니다.") : $0 }
+        round = GradeRound(number: round.number, by: round.by, at: round.at, grades: grades, check: check)
+        state.rounds[state.rounds.count - 1] = round
+        if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
+        let words = decided.compactMap(\.answer).filter { ![Decision.confirmed, Decision.retry].contains($0) }
+        state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"))
+        return state
+    }
+
+    // MARK: What the agent said
+
+    static func take(_ reply: AgentReply, permission: Permission, into state: TaskState) -> TaskState {
+        var state = state
+        state.note = nil
+        state.summary = reply.summary
+        if !reply.report.isEmpty { state.report = reply.report }
+        state.done = merged(state.done, reply.done)
+        state.decided = merged(state.decided, reply.decided)
+        state.unverified = reply.unverified
+        let base = state.answered.count
+        state.decisions = reply.questions.enumerated().map { index, question in
+            Decision(id: "q\(base + index + 1)", kind: .question, title: question.question, detail: question.why,
+                     options: question.options, recommend: question.recommend)
+        } + reply.actions.enumerated().map { index, action in
+            var decision = Decision(id: "a\(base + index + 1)", kind: .command, title: action.title, detail: action.why, command: action.command)
+            if permission == .full || CommandRule.isAllowed(action.command, by: state.allowed) { decision.answer = Decision.approve }
+            return decision
+        }
+        if state.decisions.isEmpty, reply.state == .blocked {
+            state.decisions = [Decision(id: "b\(base + 1)", kind: .blocked, title: "더 진행하지 못하고 있습니다. 어떻게 할까요?", detail: reply.summary,
+                                        options: [Decision.retry, Decision.finish])]
+        }
+        state.gradeNext = state.decisions.isEmpty
+        return resting(state)
+    }
+
+    // MARK: Grading
+
+    static func take(_ round: GradeRound, spec: TaskSpec, into state: TaskState) -> TaskState {
+        var state = state
+        state.rounds.append(round)
+        state.roundsUsed += 1
+        state.gradeNext = false
+        if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
+        let base = state.answered.count
+        guard round.unmet.isEmpty else {
+            if state.roundsUsed < maxRounds {
+                state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil)
+                return state
+            }
+            state.decisions = [Decision(id: "u\(base + 1)", kind: .unmet, title: "\(state.roundsUsed)번 채점했지만 기준 \(round.unmet.count)개를 채우지 못했습니다. 더 시킬까요?",
+                                        detail: round.unmet.map(\.evidence).joined(separator: "\n"), options: [Decision.retry, Decision.finish])]
+            return resting(state)
+        }
+        let names = Dictionary(uniqueKeysWithValues: spec.gradedCriteria.map { ($0.id, $0.text) })
+        state.decisions = round.unverified.enumerated().map { index, grade in
+            Decision(id: "v\(base + index + 1)", kind: .confirm, title: "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
+                     options: [Decision.confirmed], criterion: grade.id)
+        }
+        return resting(state)
+    }
+
+    // MARK: Ends
+
+    static func finished(_ state: TaskState, _ line: String) -> TaskState {
+        var state = state
+        state.phase = .done
+        state.now = line
+        state.note = nil
+        state.gradeNext = false
+        return state
+    }
+
+    static func paused(_ state: TaskState, _ message: String, resumeAt: Date? = nil) -> TaskState {
+        var state = state
+        state.phase = .paused
+        state.now = message
+        state.resumeAt = resumeAt
+        return state
+    }
+
+    private static func resting(_ state: TaskState) -> TaskState {
+        var state = state
+        guard !state.open.isEmpty else { return state }
+        state.phase = .waiting
+        state.now = "결정을 기다리는 중입니다. 나머지 일은 끝냈습니다."
+        return state
+    }
+
+    private static func merged(_ old: [String], _ new: [String]) -> [String] { old + new.filter { !old.contains($0) } }
+}
