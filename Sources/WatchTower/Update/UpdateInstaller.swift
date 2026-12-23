@@ -47,7 +47,8 @@ enum UpdateInstaller {
     /// kept from last time, opened by hand, would make way for itself.
     static func checkReplaceable(_ target: URL, home: URL) throws {
         let folder = target.deletingLastPathComponent().path
-        guard !target.path.contains("/AppTranslocation/"), !realPath(target.path).hasPrefix(realPath(home.path) + "/"), settled({ access(folder, W_OK) }), settled({ access(target.path, W_OK) })
+        guard !realPath(target.path).hasPrefix(realPath(home.path) + "/") else { throw UpdateError.keptCopy }
+        guard !target.path.contains("/AppTranslocation/"), settled({ access(folder, W_OK) }), settled({ access(target.path, W_OK) })
         else { throw UpdateError.notWritable(folder) }
     }
 
@@ -66,7 +67,7 @@ enum UpdateInstaller {
     private static func validate(_ app: URL, bundleID: String, version: ReleaseVersion) throws {
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
               let id = info["CFBundleIdentifier"] as? String else { throw UpdateError.wrongApp("정보 없음") }
-        guard id == bundleID else { throw UpdateError.wrongApp(id) }
+        guard id == bundleID, info["CFBundleExecutable"] as? String == (program as NSString).lastPathComponent else { throw UpdateError.wrongApp(id) }
         // As it will see itself when it looks for the next one.
         guard AppUpdater.version(of: info) == version else { throw UpdateError.wrongApp("버전 \(info["AIBVersionLabel"] as? String ?? "없음")") }
         if let system = info["LSMinimumSystemVersion"] as? String, !runsHere(system) { throw UpdateError.needsSystem(system) }
@@ -84,24 +85,27 @@ enum UpdateInstaller {
     /// moment; exchanged back when the old one cannot be kept.
     static func swap(_ target: URL, with app: URL, backup: URL) throws {
         let files = FileManager.default
-        do {
-            try files.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if files.fileExists(atPath: backup.path) { try files.removeItem(at: backup) }
-        } catch { throw UpdateError.swap(why(error)) }
+        do { try files.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true) } catch { throw UpdateError.swap(why(error)) }
         guard exchange(app, target) else { throw UpdateError.swap(String(cString: strerror(errno))) }
-        // `app` is the old one now. Moved by hand when it is on another disk.
-        if settled({ rename(app.path, backup.path) }) { return }
-        do { try files.moveItem(at: app, to: backup) } catch {
-            _ = exchange(app, target)
+        // `app` is the old one now. It takes the place of the one kept before.
+        if files.fileExists(atPath: backup.path) ? exchange(app, backup) : settled({ rename(app.path, backup.path) }) { return }
+        do {
+            // Kept on another disk.
+            if files.fileExists(atPath: backup.path) { try files.removeItem(at: backup) }
+            try files.moveItem(at: app, to: backup)
+        } catch {
+            // If even this is refused, the new app stays: it passed every check.
+            guard exchange(app, target) else { return }
             throw UpdateError.swap(why(error))
         }
     }
 
     private static func exchange(_ a: URL, _ b: URL) -> Bool { settled { renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) } }
 
-    /// macOS answers EPERM to any change of an app while it looks at the
-    /// app's first start (0.3 s measured, 2026-12-23): tried again for a
-    /// while. Any other refusal is final.
+    /// macOS says EPERM when asked whether an app may be written to while it
+    /// looks at the app's first start (0.3 s measured, 2026-12-23; moving it
+    /// was not refused then, but is tried again all the same). Any other
+    /// refusal is final.
     private static func settled(_ call: () -> Int32) -> Bool {
         for _ in 0..<30 {
             if call() == 0 { return true }

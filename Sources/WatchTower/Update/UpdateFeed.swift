@@ -7,11 +7,12 @@ struct ReleaseVersion: Comparable, Hashable, Sendable, CustomStringConvertible {
     let prerelease: [String]
 
     init?(_ text: String) {
-        let parts = (text.hasPrefix("v") ? String(text.dropFirst()) : text).split(separator: "-", maxSplits: 1).map(String.init)
+        let parts = (text.hasPrefix("v") ? String(text.dropFirst()) : text).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let numbers = (parts.first ?? "").split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
         guard numbers.count == 3, numbers.allSatisfy({ $0 != nil }) else { return nil }
         core = numbers.compactMap { $0 }
-        prerelease = parts.count > 1 ? parts[1].split(separator: ".").map(String.init) : []
+        prerelease = parts.count > 1 ? parts[1].split(separator: ".", omittingEmptySubsequences: false).map(String.init) : []
+        guard !prerelease.contains("") else { return nil }
     }
 
     var description: String { core.map(String.init).joined(separator: ".") + (prerelease.isEmpty ? "" : "-" + prerelease.joined(separator: ".")) }
@@ -118,7 +119,7 @@ enum UpdateFeed {
 
 enum UpdateError: Error, Equatable {
     case feed(String), download(String), hashMismatch, archive(String), wrongApp(String), needsSystem(String), damaged(String)
-    case notWritable(String), swap(String)
+    case notWritable(String), keptCopy, swap(String)
 
     var message: String {
         switch self {
@@ -130,6 +131,7 @@ enum UpdateError: Error, Equatable {
         case let .needsSystem(version): "새 버전에는 macOS \(version) 이상이 필요합니다. 설치하지 않았습니다."
         case let .damaged(why): "받은 앱의 \(why). 설치하지 않았습니다."
         case let .notWritable(folder): "\(folder)에 있는 앱을 바꿀 권한이 없습니다. 앱을 응용 프로그램 폴더로 옮기거나 릴리스 페이지에서 직접 받아 주세요."
+        case .keptCopy: "업데이트할 때 남겨 둔 이전 버전입니다. 응용 프로그램 폴더의 앱을 열어 업데이트해 주세요."
         case let .swap(why): "앱을 바꾸지 못했습니다. 원래 앱은 그대로 있습니다. (\(why))"
         }
     }

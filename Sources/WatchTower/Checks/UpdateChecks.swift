@@ -10,7 +10,7 @@ extension Checks {
         let ordered = ["0.2.0-beta.2", "0.2.0-beta.10", "0.2.0", "v0.2.1", "0.9.0", "0.10.0", "1.0.0"]
         let versions = ordered.compactMap(ReleaseVersion.init)
         expect(versions.count == ordered.count && versions == versions.sorted() && Set(versions).count == versions.count, "버전 순서: 베타 < 정식, 0.9 < 0.10", "\(versions)")
-        expect(ReleaseVersion("0.2") == nil && ReleaseVersion("dev") == nil && ReleaseVersion("0.-2.0") == nil && ReleaseVersion("v0.2.0") == ReleaseVersion("0.2.0"), "버전이 아닌 글은 읽지 않는다")
+        expect(ReleaseVersion("0.2") == nil && ReleaseVersion("dev") == nil && ReleaseVersion("0.-2.0") == nil && ReleaseVersion("0.2.0-") == nil && ReleaseVersion("0.2.0-beta..1") == nil && ReleaseVersion("v0.2.0") == ReleaseVersion("0.2.0"), "버전이 아닌 글은 읽지 않는다")
         func tag(_ page: String) -> String? { URL(string: page).flatMap { UpdateFeed.version(at: $0, of: TowerInfo.releases) }?.description }
         expect(tag("https://github.com/o/r/releases/tag/v0.3.0") == "0.3.0", "최신 릴리스가 가리키는 주소에서 버전을 읽는다")
         expect(tag("https://github.com/o/r/releases") == nil && tag("https://github.com/o/r/releases/latest") == nil && tag("https://login.example/releases/tag/v0.3.0") == nil, "릴리스가 없거나 다른 곳으로 보내지면 버전으로 치지 않는다")
@@ -24,10 +24,12 @@ extension Checks {
         expect(builds.allSatisfy { AppUpdater(info: $0.0).current?.description == $0.1 }, "개발판은 업데이트를 확인하지 않는다")
         let copy = folder("up/AppTranslocation/A/d/\(Self.appName)"), kept = folder("up/home/previous/\(Self.appName)"), normal = folder("up/normal/\(Self.appName)")
         expect(refuses(copy) && refuses(URL(fileURLWithPath: "/System/Applications/Calculator.app")) && !refuses(normal), "바꿀 수 없는 곳의 앱은 받기 전에 거절한다")
-        expect(refuses(kept), "남겨 둔 이전 버전을 열어서는 업데이트하지 않는다: 자기를 지우게 된다")
+        expect(refuses(kept, .keptCopy), "남겨 둔 이전 버전을 열어서는 업데이트하지 않는다: 자기를 지우게 된다")
     }
 
-    private func refuses(_ app: URL) -> Bool { (try? UpdateInstaller.checkReplaceable(app, home: scratch.appendingPathComponent("up/home"))) == nil }
+    private func refuses(_ app: URL, _ why: UpdateError? = nil) -> Bool {
+        do { try UpdateInstaller.checkReplaceable(app, home: scratch.appendingPathComponent("up/home")); return false } catch { return why == nil || error as? UpdateError == why }
+    }
 
     func updates() async {
         let installed = scratch.appendingPathComponent("up/Applications/\(Self.appName)")
@@ -53,15 +55,7 @@ extension Checks {
         await same.check(userInitiated: true)
         expect(same.notice?.contains("최신 버전입니다") == true, "직접 확인하면 최신이라고 답한다", same.notice ?? "없음")
 
-        let slow = AppUpdater(info: ["CFBundleIdentifier": TowerInfo.releaseID, "AIBVersionLabel": "9.9.9"], source: ReleaseSource(base: good) {
-            try await Task.sleep(for: .milliseconds(300))
-            return good.appendingPathComponent("tag/v9.9.9")
-        } read: { try Data(contentsOf: $0) }, home: scratch.appendingPathComponent("up/slow"))
-        let quiet = Task { await slow.check(userInitiated: false) }
-        while slow.state != .checking { await Task.yield() }
-        await slow.check(userInitiated: true)
-        await quiet.value
-        expect(slow.notice?.contains("최신 버전입니다") == true, "저절로 확인하는 중에 물어도 답한다", slow.notice ?? "없음")
+        await askedMeanwhile(good)
 
         await offline(offered)
         for (what, folder, words) in bad() {
@@ -79,24 +73,43 @@ extension Checks {
         let home = scratch.appendingPathComponent("up/ok")
         expect(version(of: home.appendingPathComponent("previous/\(Self.appName)")) == "0.1.0" && (try? FileManager.default.contentsOfDirectory(atPath: home.path)) == ["previous"], "이전 앱 하나를 남기고 받은 파일은 지운다")
         expect(getxattr(installed.path, "com.apple.quarantine", nil, 0, 0, 0) == -1 && errno == ENOATTR, "새 앱에는 격리 속성이 없다")
-        expect(running?.isRunning == true, "앱을 바꿔도 돌고 있던 실행기는 계속된다")
+        expect(running?.isRunning == true && UpdateInstaller.run(installed.appendingPathComponent(UpdateInstaller.program).path, ["--guard", scratch.path]) == 0, "앱을 바꿔도 돌고 있던 실행기는 계속되고, 같은 자리에서 답을 받는다")
         running?.terminate()
         await cannotSwap()
+        await writing()
         justStarted()
         swaps()
+    }
+
+    /// Installed, but not restarted under what the user is writing.
+    private func writing() async {
+        for (name, text) in [("written", "쓰던 답"), ("empty", "")] {
+            let installed = scratch.appendingPathComponent("up/\(name)/\(Self.appName)")
+            guard makeApp(at: installed, version: "0.1.0") else { return expect(false, "업데이트 검사 준비") }
+            let updater = updater("0.1.0", scratch.appendingPathComponent("up/releases-good"), "\(name)-home"), window = NSWindow()
+            window.isReleasedWhenClosed = false
+            window.contentView = NSTextField(string: text)
+            await updater.check(userInitiated: false)
+            guard let release = updater.available else { return expect(false, "제안") }
+            var restarts = 0
+            await updater.update(to: release, over: installed, windows: [window]) { restarts += 1 }
+            expect(version(of: installed) == "9.9.9" && restarts == (text.isEmpty ? 1 : 0), text.isEmpty ? "업데이트하면 다시 시작한다" : "쓰던 글이 있으면 설치만 하고 다시 시작하지 않는다", "\(restarts)")
+        }
     }
 
     /// macOS refuses changes to an app for about 0.3 s after its first start.
     private func justStarted() {
         var refused = 0
-        for number in 0..<3 {
+        for number in 0..<6 {
             let app = scratch.appendingPathComponent("up/new-\(number)/\(Self.appName)")
             guard makeApp(at: app, version: "0.1.\(number)"), let running = startStandIn(app) else { return expect(false, "업데이트 검사 준비") }
             usleep(20_000)
-            if refuses(app) { refused += 1 }
+            let new = folder("up/new-\(number)/new.app")
+            let isRefused = number < 3 ? refuses(app) : (try? UpdateInstaller.swap(app, with: new, backup: scratch.appendingPathComponent("up/new-\(number)/old.app"))) == nil
+            if isRefused { refused += 1 }
             running.terminate()
         }
-        expect(refused == 0, "처음 켜진 직후라도 잠깐 기다려 업데이트한다", "\(refused)/3")
+        expect(refused == 0, "처음 켜진 직후라도 잠깐 기다려 업데이트한다", "\(refused)/6")
     }
 
     /// Never a moment without an app in its place, and back to the old one
@@ -109,7 +122,8 @@ extension Checks {
         func swap() -> Bool { (try? UpdateInstaller.swap(target, with: new, backup: backup)) != nil }
         put(target, "old"); put(new, "new"); put(backup, "older")
         expect(swap() && at(target) == "new" && at(backup) == "old", "맞바꾸고 바로 앞의 것만 남긴다", "\(at(target)) \(at(backup))")
-        expect(!swap() && at(target) == "new", "새 앱이 없으면 있던 앱을 둔다", at(target))
+        try? FileManager.default.removeItem(at: new)
+        expect(!swap() && at(target) == "new" && at(backup) == "old", "새 앱이 없으면 있던 앱과 남겨 둔 앱을 그대로 둔다", "\(at(target)) \(at(backup))")
         put(new, "newer")
         try? FileManager.default.removeItem(at: backup)
         try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: backup.deletingLastPathComponent().path)
@@ -120,6 +134,21 @@ extension Checks {
         for number in 0..<100 { put(new, "\(number)"); _ = swap() }
         let (looks, misses) = watch.end()
         expect(at(target) == "99" && looks > 100 && misses == 0, "바꾸는 동안에도 앱의 자리가 비지 않는다", "\(misses)/\(looks)")
+    }
+
+    /// The user asks while the app is looking on its own.
+    private func askedMeanwhile(_ good: URL) async {
+        let (gate, opener) = AsyncStream<Void>.makeStream()
+        let slow = AppUpdater(info: ["CFBundleIdentifier": TowerInfo.releaseID, "AIBVersionLabel": "9.9.9"], source: ReleaseSource(base: good) {
+            for await _ in gate { break }
+            return good.appendingPathComponent("tag/v9.9.9")
+        } read: { try Data(contentsOf: $0) }, home: scratch.appendingPathComponent("up/slow"))
+        let quiet = Task { await slow.check(userInitiated: false) }
+        for _ in 0..<500 where slow.state != .checking { try? await Task.sleep(for: .milliseconds(10)) }
+        await slow.check(userInitiated: true)
+        opener.yield()
+        await quiet.value
+        expect(slow.notice?.contains("최신 버전입니다") == true, "저절로 확인하는 중에 물어도 답한다", slow.notice ?? "없음")
     }
 
     /// Without a network: silent on its own, an answer when asked, and what
@@ -143,7 +172,7 @@ extension Checks {
          ("다른 앱", release("other", "9.9.9", id: "com.example.other"), "이 앱이 아닙니다"),
          ("다른 버전이 든 압축", release("version", "9.9.9", inside: "9.9.8"), "이 앱이 아닙니다"),
          ("스스로를 다른 버전으로 아는 앱", release("label", "9.9.9", label: "dev"), "이 앱이 아닙니다"),
-         ("프로그램의 자리가 다름", release("program", "9.9.9", executable: "Tower"), "실행되지 않습니다"),
+         ("프로그램의 자리가 다름", release("program", "9.9.9", executable: "Tower"), "이 앱이 아닙니다"),
          ("이 맥보다 새 macOS가 필요", release("system", "9.9.9", system: "99.0"), "macOS 99.0"),
          ("서명이 깨짐", release("signature", "9.9.9", breaks: true), "서명"),
          ("실행되지 않음", release("dead", "9.9.9", program: "/bin/sh"), "실행되지 않습니다")]

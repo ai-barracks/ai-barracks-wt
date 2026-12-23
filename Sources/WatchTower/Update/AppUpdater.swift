@@ -78,7 +78,7 @@ final class AppUpdater {
         guard confirming == nil else { return }
         switch state {
         case .checking: isAsked = isAsked || userInitiated; return
-        case .installing: return
+        case .installing: if userInitiated { notice = "새 버전을 설치하는 중입니다." }; return
         case .ready: if userInitiated { notice = "새 버전이 설치돼 있습니다. 다시 시작하면 바뀝니다." }; return
         case .idle, .available: break
         }
@@ -99,10 +99,9 @@ final class AppUpdater {
 
     /// Asked and agreed: install, then restart unless something unsaved is
     /// on screen; then the sidebar offers the restart.
-    func update(to release: ReleaseInfo) async {
-        let app = Bundle.main.bundleURL
-        guard await install(release, over: app), !Unsaved.isWriting(in: NSApp.windows) else { return }
-        restart(app)
+    func update(to release: ReleaseInfo, over app: URL = Bundle.main.bundleURL, windows: [NSWindow]? = nil, _ restart: (() -> Void)? = nil) async {
+        guard await install(release, over: app), !Unsaved.isWriting(in: windows ?? NSApp.windows) else { return }
+        if let restart { restart() } else { self.restart(app) }
     }
 
     /// The button in the sidebar: asks first when something would be lost.
