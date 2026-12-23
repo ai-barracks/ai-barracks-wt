@@ -1,16 +1,15 @@
 import Foundation
 
-if CommandLine.arguments.contains("--selftest") { exit(await TowerChecks.run()) }
-if CommandLine.arguments.contains("--snapshot") { exit(Snapshot.run(CommandLine.arguments)) }
-// What the app would read now, in one line: the same PATH, command and rules.
-if CommandLine.arguments.contains("--read") {
-    await UserShell.resolve()
-    switch await AibItems.read() {
-    case let .success(report):
-        let board = Board.make(report, seen: SeenStore.standard.load() ?? SeenState(), now: .now)
-        print("barracks \(report.barracks.count) decisions \(board.decisions.count) old \(board.oldDecisions.count) changes \(board.changes.count) looked \(board.looked.count) activity \(board.activity.count) problems \(board.problems.count)")
-        exit(0)
-    case let .failure(failure): print(failure.message); exit(1)
-    }
+let arguments = CommandLine.arguments
+func value(_ name: String) -> String? { arguments.firstIndex(of: name).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } }
+
+if arguments.contains("--selftest") { exit(await Checks.run()) }
+// Claude's check before its file tools (ClientCommand): one JSON line in, one out.
+if let folder = value("--guard") {
+    print(FolderGuard.run(folder: folder, input: FileHandle.standardInput.readDataToEndOfFile()))
+    exit(0)
 }
+// The work itself, in a process that outlives the app's window.
+if let folder = value("--runner") { exit(await TaskRunner.main(folder: folder, program: Bundle.main.executablePath ?? arguments[0])) }
+if arguments.contains("--snapshot") { exit(Snapshot.run(arguments)) }
 TowerApp.main()

@@ -1,46 +1,56 @@
 # 🗼 AI Barracks WatchTower (aibwt)
 
-*일은 에이전트가 하고, 나는 돌아와서 봅니다.*
+*목표와 채점 기준을 적어 던지면, 나에게는 결정만 돌아옵니다.*
 
-[AI Barracks](https://github.com/ai-barracks/ai-barracks)(`aib`)의 배럭들을 감독하는 macOS 앱입니다. 자리를 비웠다 돌아왔을 때 결정할 것과 달라진 것을 한 화면에서 봅니다.
+[AI Barracks](https://github.com/ai-barracks/ai-barracks)(`aib`)의 배럭에서 일감을 맡기는 macOS 앱입니다. Claude나 Codex가 끝까지 진행하고, 사람이 정해야 하는 것만 물어봅니다.
 
-![결정할 것과 달라진 것](docs/screenshots/01-board.png)
+![Task 화면](docs/screenshots/01-task.png)
 
-1. **결정할 것**: 에이전트가 물었는데 답 기록이 없는 것, 그리고 지금 입력을 기다리는 세션.
-2. **마지막 확인 뒤 달라진 것**: 결과, 받은 답, 하지 않기로 한 것, 아직 확인하지 못한 것.
-3. **지금**: 열려 있는 세션.
+## 맡기는 법
 
-모든 줄에 누가 말했는지 붙습니다(에이전트, aib의 실행, 실시간 상태, 다른 모델). "승인됨"이라고는 하지 않습니다. 앱은 읽기만 하고, 답은 대화에서 합니다.
+1. 배럭에서 **New Task**를 누릅니다.
+2. **누가**(Claude·Codex), **권한**, **병렬**을 고릅니다.
+3. **목표**와 **채점 기준**을 적고 맡깁니다. 기준은 한 줄에 하나씩, 확인할 수 있게 적을수록 좋습니다("빠르다"보다 "2초 안에 열린다").
 
-## CommandCenter와의 관계
+그다음은 알아서 진행됩니다.
 
-| | [CommandCenter](https://github.com/ai-barracks/ai-barracks-cc) | **WatchTower** |
+- **질문은 모아서 한 번에**: 에이전트는 질문과 상관없는 일을 모두 끝낸 뒤 멈춥니다. **내 결정**에서 답하면 같은 대화가 이어집니다.
+- **채점은 다른 쪽이**: Claude가 한 일은 Codex가, Codex가 한 일은 Claude가 기준마다 결과물을 직접 보고 채점합니다. 못 채우면 근거를 주고 다시 시킵니다(최대 3회). 배럭에 확인 명령(`agent.yaml`의 `check`)이 있으면 함께 돌립니다. 확인할 수 없는 기준은 직접 봐 달라고 합니다.
+- **앱을 닫아도 계속됩니다.** 일하는 동안에는 맥이 저절로 잠들지 않습니다(덮개를 닫으면 멈춥니다).
+- **한 배럭에서는 한 번에 하나씩** 진행하고, 다른 배럭과는 동시에 진행합니다.
+
+![New Task](docs/screenshots/02-new-task.png)
+
+## 권한
+
+| | 하는 일 | 묻는 것 |
 |---|---|---|
-| 언제 | 직접 일할 때 | 돌아왔을 때 |
-| 무엇을 | 터미널, 에이전트, 문서, 기록 | 결정, 결과, 미확인 |
-| 터미널 | 있음 | 없음 |
+| **맡기기** | 배럭 폴더 안에서 만들고 고치고 지우기, 웹 문서 읽기 | 올리기, 커밋, 인터넷을 쓰는 명령, 폴더 밖을 바꾸기, 취향이 갈리는 것 |
+| **읽기만** | 조사와 검토. 파일을 바꾸지 않음 | 취향이 갈리는 것 |
+| **모두 허용** | 제한 없음. 되돌릴 수 없는 일도 포함 | 취향이 갈리는 것 |
 
-둘은 나란히 설치되고, 하나만 써도 됩니다. WatchTower의 "세션으로 가기"는 CommandCenter 2.13.0부터 그 세션을 바로 엽니다.
+- "맡기기"의 제한은 부탁이 아니라 **샌드박스**입니다. 에이전트는 하려는 명령을 적어 낼 뿐이고, 승인하면 WatchTower가 그 명령만 한 번 실행합니다. 메일이나 메신저 같은 연결 도구(MCP)는 꺼 둡니다.
+- 시작하기 전에 폴더를 통째로 복제해 둡니다(APFS라서 바로 끝나고 공간도 거의 쓰지 않습니다). 끝난 일감은 14일 동안 **시작 전으로 되돌리기**를 할 수 있고, 되돌리기 직전 상태도 남겨 둡니다. 이미 올리거나 보낸 것과 git 기록은 되돌리지 못합니다.
+
+## 배럭 화면
+
+Task, 히스토리, 파일, 룰, 위키, 설정. 터미널, git, 스킬은 여기 없습니다. 직접 일할 때는 [CommandCenter](https://github.com/ai-barracks/ai-barracks-cc)를 씁니다. 두 앱은 나란히 설치되고 하나만 써도 됩니다.
 
 ## 설치
 
-Apple Silicon Mac, macOS 14 이상, `aib` **1.17.0 이상**이 필요합니다.
+Apple Silicon Mac, macOS 14 이상이 필요합니다. `aib`로 만든 배럭과, 로그인된 Claude Code나 Codex CLI가 있어야 합니다. 둘 다 있으면 서로 채점합니다.
 
-1. `aib update`(또는 `brew upgrade ai-barracks`)로 aib를 올립니다.
-2. [Releases](https://github.com/ai-barracks/ai-barracks-wt/releases)에서 DMG를 받아 앱을 `/Applications`로 옮깁니다.
-3. Apple 공증이 없어서 처음 한 번 격리 속성을 지웁니다.
+1. [Releases](https://github.com/ai-barracks/ai-barracks-wt/releases)에서 DMG를 받아 앱을 `/Applications`로 옮깁니다.
+2. Apple 공증이 없어서 처음 한 번 격리 속성을 지웁니다.
    ```bash
    xattr -cr "/Applications/AI Barracks WatchTower.app"
    ```
-4. 앱에서 **"켜기"**를 누릅니다(`aib defaults set items on`과 같습니다). 다음 세션부터 에이전트가 질문과 결과에 표식을 답니다. 그 전에는 세션마다 마지막 기록만 보입니다.
 
-앱 안 업데이트는 아직 없습니다.
+앱 안 업데이트는 아직 없습니다. 앱에서 진행한 일도 Claude·Codex 구독의 사용 한도에서 빠집니다. 한도에 닿으면 멈추고 알립니다. 풀리는 때를 알면 앱이 그때 이어서 진행하고, 모르면 **이어 하기**를 누르면 됩니다.
 
-**제거**: 앱을 휴지통에 넣고 `aib defaults set items off`를 실행합니다. 본 항목의 목록은 `~/Library/Application Support/aibwt/`에 있습니다.
+**0.1에서 올릴 때**: 0.1의 "켜기"를 눌렀다면 `aib defaults set items off`로 꺼도 됩니다. 0.2는 그 표식을 쓰지 않습니다.
 
-## 실험입니다
-
-30일 동안 써 보고 유지할지 정합니다. 기준은 [aib RFC v1.17](https://github.com/ai-barracks/ai-barracks/blob/main/docs/rfcs/v1.17-items.md) §5에 있습니다.
+**제거**: 앱을 휴지통에 넣고 `~/Library/Application Support/aibwt/`를 지웁니다. 이 폴더에 일감 기록과 시작 전 복제본이 있습니다.
 
 ## 소스에서 빌드
 
@@ -51,4 +61,4 @@ VARIANT=release ./scripts/package-app.sh   # dist/AI Barracks WatchTower.app
 ./scripts/make-dmg.sh                      # DMG + SHA-256
 ```
 
-지키는 것과 자체 검사: [docs/DESIGN.md](docs/DESIGN.md). 변경 내역: [CHANGELOG.md](CHANGELOG.md).
+구조와 자체 검사: [docs/DESIGN.md](docs/DESIGN.md). 변경 내역: [CHANGELOG.md](CHANGELOG.md).

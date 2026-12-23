@@ -34,9 +34,14 @@ enum UserShell {
         ["-lc", pathPrefix + command]
     }
 
+    /// Sets the PATH without reading it (checks).
+    static func use(_ path: String) { store.set(path) }
+
     /// Reads the PATH once (at launch). A shell that hangs or prints no
     /// markers leaves it unknown; aib still finds claude/codex itself.
     static func resolve() async {
+        // The app hands its PATH to the runner it starts; tests hand in theirs.
+        if let given = ProcessInfo.processInfo.environment["AIBWT_PATH"] { return store.set(given) }
         store.set(await read())
     }
 

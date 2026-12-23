@@ -1,89 +1,144 @@
-import AppKit
 import SwiftUI
 
-/// Small pieces the rows share.
-struct BarrackTag: View {
-    let name: String
-    var body: some View {
-        Text(name).font(Tokens.Font.meta).foregroundStyle(Tokens.teal).lineLimit(1)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Tokens.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-    }
-}
-
-struct SectionTitle: View {
-    let title: String
-    let count: Int
-    var tint = Tokens.textSecondary
-    var body: some View {
-        HStack(spacing: Tokens.Spacing.s) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Tokens.textPrimary)
-            Text("\(count)").font(Tokens.Font.numeric).foregroundStyle(count == 0 ? Tokens.textTertiary : tint)
-            Spacer()
+/// The colour a phase has everywhere: list dots, sidebar, detail.
+extension Phase {
+    var color: Color {
+        switch self {
+        case .waiting, .paused: Tokens.orange
+        case .running, .grading: Tokens.teal
+        case .queued, .stopped: Tokens.idle
+        case .done: Tokens.green
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
-struct Card<Content: View>: View {
-    var accent: Color?
-    @ViewBuilder let content: Content
+extension TaskState {
+    /// One word for the lists.
+    var label: String {
+        switch phase {
+        case .queued: "대기"
+        case .running: "진행 중"
+        case .grading: "채점 중"
+        case .waiting: "결정 필요"
+        case .paused: "멈춤"
+        case .stopped: "중지함"
+        case .done: rounds.last?.isMet == true ? "끝남" : "끝냄 (기준 미충족)"
+        }
+    }
+
+    func time(_ now: Date) -> String {
+        if let endedAt { return When.label(endedAt, now: now) }
+        return startedAt.map { When.span(since: $0, now: now) } ?? "아직 시작 전"
+    }
+}
+
+struct Dot: View {
+    let color: Color
+    var body: some View { Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true) }
+}
+
+struct CountBadge: View {
+    let count: Int
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.s) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Tokens.Spacing.m)
-            .background(Tokens.panel, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-            .overlay(alignment: .leading) {
-                if let accent { RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 3).padding(.vertical, 8) }
-            }
-            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.line))
+        Text("\(count)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Tokens.work)
+            .padding(.horizontal, 6).padding(.vertical, 1).background(Tokens.orange, in: Capsule())
+            .accessibilityLabel("결정 \(count)개")
     }
 }
 
-struct QuietButton: View {
-    let title: String
-    let symbol: String
-    var help = ""
+struct Heading: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Tokens.textPrimary)
+            .padding(.top, 20).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A row the whole width of which can be pressed.
+struct RowButton<Content: View>: View {
+    let isOn: Bool
     let action: () -> Void
+    @ViewBuilder let content: Content
+    @State private var isOver = false
+
     var body: some View {
-        Button(action: action) { Label(title, systemImage: symbol).font(Tokens.Font.meta) }
-            .buttonStyle(.borderless).foregroundStyle(Tokens.textSecondary).help(help.isEmpty ? title : help)
+        Button(action: action) {
+            content.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(isOn ? Tokens.teal.opacity(0.14) : isOver ? Tokens.line.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
+        .onHover { isOver = $0 }
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
-/// What the app can open or copy. It answers nothing itself: the answer is
-/// given in the conversation, and the agent writes it down.
-@MainActor
-enum Actions {
-    static func openRecord(_ barrack: String, _ source: String) {
-        let file = source.range(of: #":\d+$"#, options: .regularExpression).map { String(source[..<$0.lowerBound]) } ?? source
-        guard file.hasPrefix("sessions/"), !file.contains("..") else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: barrack).appendingPathComponent(file))
+struct Bullets: View {
+    let items: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("•").foregroundStyle(Tokens.textTertiary)
+                    Text(inline(item)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .foregroundStyle(Tokens.textPrimary)
+    }
+}
+
+/// The agent's own report: headings, lists and paragraphs, no web view.
+struct ReportText: View {
+    let source: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(source.components(separatedBy: .newlines).enumerated()), id: \.offset) { _, line in
+                if !line.trimmingCharacters(in: .whitespaces).isEmpty { row(line) }
+            }
+        }
     }
 
-    static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    private func row(_ line: String) -> some View {
+        let isTitle = line.hasPrefix("#")
+        let isItem = line.range(of: #"^\s*[-*] "#, options: .regularExpression) != nil
+        let bare = line.replacingOccurrences(of: isTitle ? #"^#+\s*"# : #"^\s*[-*] "#, with: "", options: .regularExpression)
+        return HStack(alignment: .firstTextBaseline, spacing: 7) {
+            if isItem { Text("•").foregroundStyle(Tokens.textTertiary) }
+            Text(inline(bare)).fontWeight(isTitle ? .semibold : .regular).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, isTitle ? 6 : 0)
     }
+}
 
-    static var commandCenter: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: TowerInfo.commandCenterID) }
-
-    /// CommandCenter shows this session: the pane that runs it, or its record
-    /// and where it is open (2.13; an older one just comes to the front). Sent
-    /// to that app by name: another app may claim the same scheme.
-    static func openInCommandCenter(_ barrack: String, _ session: String) {
-        guard let app = commandCenter, let link = sessionLink(barrack, session) else { return }
-        NSWorkspace.shared.open([link], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+struct EmptyNote: View {
+    let text: String
+    var body: some View {
+        Text(text).foregroundStyle(Tokens.textSecondary).multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity).padding(40)
     }
+}
 
-    nonisolated static func sessionLink(_ barrack: String, _ session: String) -> URL? {
-        var parts = URLComponents()
-        (parts.scheme, parts.host) = ("aibcc", "session")
-        parts.queryItems = [URLQueryItem(name: "barrack", value: barrack), URLQueryItem(name: "id", value: session)]
-        return parts.url
+/// The one button to press on a screen: coloured also while the window is
+/// behind others.
+struct PrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 13, weight: .semibold)).foregroundStyle(Tokens.work)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Tokens.teal.opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
+            .contentShape(Rectangle())
     }
+}
 
-    /// Pasted into the agent's conversation, it says which question this answers.
-    static func replyText(_ record: Item.Record) -> String { "질문 @\(record.id) \"\(record.text)\"에 대한 답: " }
+/// A word that can be pressed, inside a line of facts.
+struct WordButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.foregroundStyle(isEnabled ? Tokens.teal : Tokens.textTertiary).underline(isEnabled).opacity(configuration.isPressed ? 0.6 : 1).contentShape(Rectangle())
+    }
+}
+
+/// `code` and **bold** in one line of an agent's words.
+func inline(_ text: String) -> AttributedString {
+    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
 }
