@@ -11,21 +11,23 @@ extension Checks {
         let versions = ordered.compactMap(ReleaseVersion.init)
         expect(versions.count == ordered.count && versions == versions.sorted() && Set(versions).count == versions.count, "버전 순서: 베타 < 정식, 0.9 < 0.10", "\(versions)")
         expect(ReleaseVersion("0.2") == nil && ReleaseVersion("dev") == nil && ReleaseVersion("0.-2.0") == nil && ReleaseVersion("v0.2.0") == ReleaseVersion("0.2.0"), "버전이 아닌 글은 읽지 않는다")
-        func tag(_ page: String) -> String? { URL(string: page).flatMap(UpdateFeed.version(at:))?.description }
+        func tag(_ page: String) -> String? { URL(string: page).flatMap { UpdateFeed.version(at: $0, of: TowerInfo.releases) }?.description }
         expect(tag("https://github.com/o/r/releases/tag/v0.3.0") == "0.3.0", "최신 릴리스가 가리키는 주소에서 버전을 읽는다")
-        expect(tag("https://github.com/o/r/releases") == nil && tag("https://github.com/o/r/releases/latest") == nil && tag("https://login.example/v0.3.0") == nil, "릴리스가 없거나 다른 곳으로 보내지면 버전으로 치지 않는다")
+        expect(tag("https://github.com/o/r/releases") == nil && tag("https://github.com/o/r/releases/latest") == nil && tag("https://login.example/releases/tag/v0.3.0") == nil, "릴리스가 없거나 다른 곳으로 보내지면 버전으로 치지 않는다")
         let hash = String(repeating: "ab", count: 32)
         let sums = "\(String(repeating: "cd", count: 32))  a.dmg\n\(hash)  a.app.tar.gz\n"
-        expect(UpdateFeed.hash(in: sums, for: "a.app.tar.gz") == hash && UpdateFeed.hash(in: sums, for: "b") == nil && UpdateFeed.hash(in: "abc  b", for: "b") == nil, "SHA256SUMS에서 그 파일의 줄만 읽는다")
+        expect(UpdateFeed.hash(in: sums, for: "a.app.tar.gz") == hash && UpdateFeed.hash(in: sums, for: "b") == nil && UpdateFeed.hash(in: "abc  b", for: "b") == nil && UpdateFeed.hash(in: String(repeating: "xy", count: 32) + "  b", for: "b") == nil, "SHA256SUMS에서 그 파일의 줄만 읽는다")
         let builds: [([String: Any], String?)] = [
             (["CFBundleIdentifier": TowerInfo.releaseID, "AIBVersionLabel": "0.3.0"], "0.3.0"),
             (["CFBundleIdentifier": TowerInfo.releaseID + ".dev", "AIBVersionLabel": "dev", "CFBundleShortVersionString": "0.3.0"], nil), ([:], nil),
         ]
         expect(builds.allSatisfy { AppUpdater(info: $0.0).current?.description == $0.1 }, "개발판은 업데이트를 확인하지 않는다")
-        expect(refuses(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/A/d/\(Self.appName)")) && refuses(URL(fileURLWithPath: "/System/Applications/Calculator.app")), "바꿀 수 없는 곳의 앱은 받기 전에 거절한다")
+        let copy = folder("up/AppTranslocation/A/d/\(Self.appName)"), kept = folder("up/home/previous/\(Self.appName)"), normal = folder("up/normal/\(Self.appName)")
+        expect(refuses(copy) && refuses(URL(fileURLWithPath: "/System/Applications/Calculator.app")) && !refuses(normal), "바꿀 수 없는 곳의 앱은 받기 전에 거절한다")
+        expect(refuses(kept), "남겨 둔 이전 버전을 열어서는 업데이트하지 않는다: 자기를 지우게 된다")
     }
 
-    private func refuses(_ app: URL) -> Bool { (try? UpdateInstaller.checkWritable(app)) == nil }
+    private func refuses(_ app: URL) -> Bool { (try? UpdateInstaller.checkReplaceable(app, home: scratch.appendingPathComponent("up/home"))) == nil }
 
     func updates() async {
         let installed = scratch.appendingPathComponent("up/Applications/\(Self.appName)")
@@ -38,12 +40,28 @@ extension Checks {
         expect(offered.version.description == "9.9.9" && updater.confirming == nil && updater.notice == nil, "새 버전을 찾으면 조용히 제안만 한다")
         await updater.check(userInitiated: true)
         expect(updater.confirming == offered, "직접 확인하면 바로 묻는다")
+        write("9.9.10", good.appendingPathComponent("latest"))
+        if let next = ReleaseVersion("9.9.10") { write("\(offered.hash)  \(UpdateFeed.archiveName(next))\n", good.appendingPathComponent("download/v9.9.10/\(UpdateFeed.sumsName(next))")) }
+        await updater.check(userInitiated: false)
+        expect(updater.confirming == offered && updater.available == offered, "묻는 동안에는 제안이 바뀌지 않는다", "\(updater.state)")
+        write("9.9.9", good.appendingPathComponent("latest"))
+        updater.confirming = nil
 
         let same = self.updater("9.9.9", good, "same")
         await same.check(userInitiated: false)
         expect(same.state == .idle && same.notice == nil, "같은 버전은 제안하지 않는다", "\(same.state)")
         await same.check(userInitiated: true)
         expect(same.notice?.contains("최신 버전입니다") == true, "직접 확인하면 최신이라고 답한다", same.notice ?? "없음")
+
+        let slow = AppUpdater(info: ["CFBundleIdentifier": TowerInfo.releaseID, "AIBVersionLabel": "9.9.9"], source: ReleaseSource(base: good) {
+            try await Task.sleep(for: .milliseconds(300))
+            return good.appendingPathComponent("tag/v9.9.9")
+        } read: { try Data(contentsOf: $0) }, home: scratch.appendingPathComponent("up/slow"))
+        let quiet = Task { await slow.check(userInitiated: false) }
+        while slow.state != .checking { await Task.yield() }
+        await slow.check(userInitiated: true)
+        await quiet.value
+        expect(slow.notice?.contains("최신 버전입니다") == true, "저절로 확인하는 중에 물어도 답한다", slow.notice ?? "없음")
 
         await offline(offered)
         for (what, folder, words) in bad() {
@@ -59,26 +77,49 @@ extension Checks {
         let ok = await updater.install(offered, over: installed)
         expect(ok && version(of: installed) == "9.9.9" && updater.state == .ready(offered), "검증을 통과하면 앱을 바꾼다", "\(ok) \(updater.notice ?? "") \(version(of: installed) ?? "사라짐")")
         let home = scratch.appendingPathComponent("up/ok")
-        expect(version(of: home.appendingPathComponent("previous/\(Self.appName)")) == "0.1.0" && !exists(home.appendingPathComponent("download")), "이전 앱 하나를 남기고 받은 파일은 지운다")
-        expect(UpdateInstaller.run("/usr/bin/xattr", ["-p", "com.apple.quarantine", installed.path]) != 0, "새 앱에는 격리 속성이 없다")
+        expect(version(of: home.appendingPathComponent("previous/\(Self.appName)")) == "0.1.0" && (try? FileManager.default.contentsOfDirectory(atPath: home.path)) == ["previous"], "이전 앱 하나를 남기고 받은 파일은 지운다")
+        expect(getxattr(installed.path, "com.apple.quarantine", nil, 0, 0, 0) == -1 && errno == ENOATTR, "새 앱에는 격리 속성이 없다")
         expect(running?.isRunning == true, "앱을 바꿔도 돌고 있던 실행기는 계속된다")
         running?.terminate()
         await cannotSwap()
+        justStarted()
         swaps()
     }
 
-    /// In one step, and in two where the disk cannot; with nowhere to keep
-    /// the old app the new one is still in place.
-    private func swaps() {
-        for (what, inOneStep) in [("한 번에", true), ("두 단계로", false)] {
-            let root = folder("up/swap-\(inOneStep)"), target = root.appendingPathComponent("here/\(Self.appName)"), new = root.appendingPathComponent("new/\(Self.appName)")
-            let backup = root.appendingPathComponent("previous/\(Self.appName)")
-            for (app, text) in [(target, "old"), (new, "new"), (backup, "older")] { write(text, app.appendingPathComponent("v")) }
-            let ok = (try? UpdateInstaller.swap(target, with: new, backup: backup, inOneStep: inOneStep)) != nil
-            expect(ok && text(target.appendingPathComponent("v")) == "new" && text(backup.appendingPathComponent("v")) == "old", "\(what) 맞바꾸고 이전 것 하나만 남긴다", "\(ok) \(text(target.appendingPathComponent("v")) ?? "") \(text(backup.appendingPathComponent("v")) ?? "")")
-            let gone = (try? UpdateInstaller.swap(target, with: new, backup: backup, inOneStep: inOneStep)) == nil
-            expect(gone && text(target.appendingPathComponent("v")) == "new", "\(what): 새 앱을 놓지 못하면 있던 앱이 제자리에 있다", text(target.appendingPathComponent("v")) ?? "사라짐")
+    /// macOS refuses changes to an app for about 0.3 s after its first start.
+    private func justStarted() {
+        var refused = 0
+        for number in 0..<3 {
+            let app = scratch.appendingPathComponent("up/new-\(number)/\(Self.appName)")
+            guard makeApp(at: app, version: "0.1.\(number)"), let running = startStandIn(app) else { return expect(false, "업데이트 검사 준비") }
+            usleep(20_000)
+            if refuses(app) { refused += 1 }
+            running.terminate()
         }
+        expect(refused == 0, "처음 켜진 직후라도 잠깐 기다려 업데이트한다", "\(refused)/3")
+    }
+
+    /// Never a moment without an app in its place, and back to the old one
+    /// when that cannot be kept.
+    private func swaps() {
+        let root = folder("up/swap"), target = root.appendingPathComponent("here/\(Self.appName)"), new = root.appendingPathComponent("new/\(Self.appName)")
+        let backup = root.appendingPathComponent("previous/\(Self.appName)")
+        func put(_ app: URL, _ text: String) { write(text, app.appendingPathComponent("v")) }
+        func at(_ app: URL) -> String { text(app.appendingPathComponent("v")) ?? "없음" }
+        func swap() -> Bool { (try? UpdateInstaller.swap(target, with: new, backup: backup)) != nil }
+        put(target, "old"); put(new, "new"); put(backup, "older")
+        expect(swap() && at(target) == "new" && at(backup) == "old", "맞바꾸고 바로 앞의 것만 남긴다", "\(at(target)) \(at(backup))")
+        expect(!swap() && at(target) == "new", "새 앱이 없으면 있던 앱을 둔다", at(target))
+        put(new, "newer")
+        try? FileManager.default.removeItem(at: backup)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: backup.deletingLastPathComponent().path)
+        expect(!swap() && at(target) == "new", "이전 것을 남기지 못하면 원래대로 돌린다", at(target))
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backup.deletingLastPathComponent().path)
+
+        let watch = Watch(target.appendingPathComponent("v").path)
+        for number in 0..<100 { put(new, "\(number)"); _ = swap() }
+        let (looks, misses) = watch.end()
+        expect(at(target) == "99" && looks > 100 && misses == 0, "바꾸는 동안에도 앱의 자리가 비지 않는다", "\(misses)/\(looks)")
     }
 
     /// Without a network: silent on its own, an answer when asked, and what
@@ -101,6 +142,8 @@ extension Checks {
         [("해시가 다름", release("hash", "9.9.9", hash: String(repeating: "0", count: 64)), "SHA256SUMS와 다릅니다"),
          ("다른 앱", release("other", "9.9.9", id: "com.example.other"), "이 앱이 아닙니다"),
          ("다른 버전이 든 압축", release("version", "9.9.9", inside: "9.9.8"), "이 앱이 아닙니다"),
+         ("스스로를 다른 버전으로 아는 앱", release("label", "9.9.9", label: "dev"), "이 앱이 아닙니다"),
+         ("프로그램의 자리가 다름", release("program", "9.9.9", executable: "Tower"), "실행되지 않습니다"),
          ("이 맥보다 새 macOS가 필요", release("system", "9.9.9", system: "99.0"), "macOS 99.0"),
          ("서명이 깨짐", release("signature", "9.9.9", breaks: true), "서명"),
          ("실행되지 않음", release("dead", "9.9.9", program: "/bin/sh"), "실행되지 않습니다")]
@@ -132,6 +175,18 @@ extension Checks {
         let empty = window(VStack { TextEditor(text: .constant("")); TextField("답", text: .constant("")); Text("읽는 글").textSelection(.enabled) })
         expect(Unsaved.isWriting(in: [editor]) && Unsaved.isWriting(in: [empty, field]), "쓰던 글이 있으면 저절로 다시 시작하지 않는다")
         expect(!Unsaved.isWriting(in: [empty]), "쓰던 글이 없으면 다시 시작해도 된다")
+        let half = window(TextField("답", text: .constant("")))
+        func textField(in view: NSView) -> NSTextField? { (view as? NSTextField) ?? view.subviews.lazy.compactMap(textField(in:)).first }
+        half.makeFirstResponder(half.contentView.flatMap(textField(in:)))
+        (half.firstResponder as? NSTextView)?.setMarkedText("하", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        expect(half.firstResponder is NSTextView && Unsaved.isWriting(in: [half]), "조합 중인 글자도 쓰던 글이다")
+
+        let updater = updater("0.1.0", scratch, "restart")
+        var restarts = 0
+        updater.restartIfSaved(in: [editor]) { restarts += 1 }
+        expect(restarts == 0 && updater.isLosing, "다시 시작 버튼도 쓰던 글이 있으면 먼저 묻는다")
+        updater.restartIfSaved(in: [empty]) { restarts += 1 }
+        expect(restarts == 1, "쓰던 글이 없으면 바로 다시 시작한다")
     }
 
     // MARK: Stand-ins
@@ -142,25 +197,24 @@ extension Checks {
     }
 
     private func version(of app: URL) -> String? { NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["AIBVersionLabel"] as? String }
-    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
     /// A signed app around a copy of this very program.
-    private func makeApp(at app: URL, id: String = TowerInfo.releaseID, version: String, system: String = "14.0", program: String? = nil) -> Bool {
+    private func makeApp(at app: URL, id: String = TowerInfo.releaseID, version: String, label: String? = nil, system: String = "14.0", program: String? = nil, executable: String = "WatchTower") -> Bool {
         let contents = app.appendingPathComponent("Contents"), files = FileManager.default
-        let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "AIBVersionLabel": version, "CFBundleExecutable": "WatchTower",
+        let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "AIBVersionLabel": label ?? version, "CFBundleExecutable": executable,
                                    "CFBundlePackageType": "APPL", "CFBundleName": "standin", "LSMinimumSystemVersion": system]
         guard let program = program ?? Bundle.main.executablePath,
               (try? files.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)) != nil,
-              (try? files.copyItem(atPath: program, toPath: contents.appendingPathComponent("MacOS/WatchTower").path)) != nil,
+              (try? files.copyItem(atPath: program, toPath: contents.appendingPathComponent("MacOS/\(executable)").path)) != nil,
               (info as NSDictionary).write(to: contents.appendingPathComponent("Info.plist"), atomically: true) else { return false }
         return UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path]) == 0
     }
 
     /// `<name>/latest` names the version; `<name>/download/v…/` has its files.
-    private func release(_ name: String, _ number: String, id: String = TowerInfo.releaseID, inside: String? = nil, hash: String? = nil,
-                         system: String = "14.0", program: String? = nil, breaks: Bool = false) -> URL {
+    private func release(_ name: String, _ number: String, id: String = TowerInfo.releaseID, inside: String? = nil, label: String? = nil, hash: String? = nil,
+                         system: String = "14.0", program: String? = nil, executable: String = "WatchTower", breaks: Bool = false) -> URL {
         let root = scratch.appendingPathComponent("up/releases-\(name)"), stage = root.appendingPathComponent("stage")
-        guard let version = ReleaseVersion(number), makeApp(at: stage.appendingPathComponent(Self.appName), id: id, version: inside ?? number, system: system, program: program) else { return root }
+        guard let version = ReleaseVersion(number), makeApp(at: stage.appendingPathComponent(Self.appName), id: id, version: inside ?? number, label: label, system: system, program: program, executable: executable) else { return root }
         if breaks { write("바뀜", stage.appendingPathComponent("\(Self.appName)/Contents/Resources/added.txt")) }
         let files = root.appendingPathComponent("download/v\(number)"), archive = files.appendingPathComponent(UpdateFeed.archiveName(version))
         write(number, root.appendingPathComponent("latest"))
@@ -178,5 +232,29 @@ extension Checks {
         process.arguments = ["--guard", scratch.path]
         (process.standardInput, process.standardOutput) = (Pipe(), Pipe())
         return (try? process.run()) == nil ? nil : process
+    }
+}
+
+/// Looks again and again whether a file is there, on a thread of its own.
+private final class Watch: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var isOver = false
+    private var looks = 0, misses = 0
+
+    init(_ path: String) {
+        Thread.detachNewThread { [self] in
+            while !lock.withLock({ isOver }) {
+                let isThere = access(path, F_OK) == 0
+                lock.withLock { looks += 1; misses += isThere ? 0 : 1 }
+            }
+            done.signal()
+        }
+    }
+
+    func end() -> (looks: Int, misses: Int) {
+        lock.withLock { isOver = true }
+        done.wait()
+        return (looks, misses)
     }
 }

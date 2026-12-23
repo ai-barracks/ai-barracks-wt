@@ -17,6 +17,8 @@ final class AppUpdater {
     var confirming: ReleaseInfo?
     /// What a check or an install the user asked for came to.
     var notice: String?
+    /// The restart button was pressed over something unsaved.
+    var isLosing = false
     /// nil in a development build, which has nothing to update to.
     let current: ReleaseVersion?
     /// As shown under the barracks: "v0.3.0", "dev".
@@ -26,15 +28,23 @@ final class AppUpdater {
     @ObservationIgnored private let bundleID: String
     @ObservationIgnored private let home: URL
     @ObservationIgnored private var schedule: Task<Void, Never>?
+    /// The check under way is to end with an answer.
+    @ObservationIgnored private var isAsked = false
 
     init(info: [String: Any] = Bundle.main.infoDictionary ?? [:], source: ReleaseSource? = nil, home: URL = TaskStore.standard.root.appendingPathComponent("updates", isDirectory: true)) {
         let test = TowerInfo.development("AIBWT_RELEASES").flatMap(URL.init(string:))
-        let version = (info["AIBVersionLabel"] as? String).flatMap(ReleaseVersion.init) ?? (test == nil ? nil : (info["CFBundleShortVersionString"] as? String).flatMap(ReleaseVersion.init))
-        current = version
-        label = version?.label ?? "개발판"
+        current = Self.version(of: info)
+        label = current?.label ?? "개발판"
         bundleID = info["CFBundleIdentifier"] as? String ?? ""
         self.source = source ?? .web(test ?? TowerInfo.releases)
         self.home = home
+    }
+
+    /// What an app takes itself for. A development build is no version,
+    /// unless it was given releases to try.
+    nonisolated static func version(of info: [String: Any]) -> ReleaseVersion? {
+        if let version = (info["AIBVersionLabel"] as? String).flatMap(ReleaseVersion.init) { return version }
+        return TowerInfo.development("AIBWT_RELEASES") == nil ? nil : (info["CFBundleShortVersionString"] as? String).flatMap(ReleaseVersion.init)
     }
 
     static let automaticKey = "update.automatic"
@@ -62,24 +72,28 @@ final class AppUpdater {
     }
 
     /// On its own it says nothing unless there is something new; asked by
-    /// the user it always answers.
+    /// the user it always answers. While a release is being asked about,
+    /// that question is the answer and must not change.
     func check(userInitiated: Bool) async {
+        guard confirming == nil else { return }
         switch state {
-        case .checking, .installing: return
+        case .checking: isAsked = isAsked || userInitiated; return
+        case .installing: return
         case .ready: if userInitiated { notice = "새 버전이 설치돼 있습니다. 다시 시작하면 바뀝니다." }; return
         case .idle, .available: break
         }
         guard let current else { if userInitiated { notice = "개발판은 업데이트를 확인하지 않습니다." }; return }
+        isAsked = userInitiated
         let before = state
         state = .checking
         do {
             let release = try await UpdateFeed.newer(than: current, from: source)
             state = release.map { .available($0) } ?? .idle
-            guard userInitiated else { return }
+            guard isAsked else { return }
             if let release { confirming = release } else { notice = "최신 버전입니다. (\(current.label))" }
         } catch {
             state = before
-            if userInitiated { notice = Self.words(error) }
+            if isAsked { notice = Self.words(error) }
         }
     }
 
@@ -91,9 +105,15 @@ final class AppUpdater {
         restart(app)
     }
 
+    /// The button in the sidebar: asks first when something would be lost.
+    func restartIfSaved(in windows: [NSWindow] = NSApp.windows, _ restart: (() -> Void)? = nil) {
+        guard !Unsaved.isWriting(in: windows) else { isLosing = true; return }
+        if let restart { restart() } else { self.restart() }
+    }
+
     /// false: the app is as it was, `notice` says why and the offer stays.
     func install(_ release: ReleaseInfo, over app: URL) async -> Bool {
-        guard case .available = state else { return false }
+        guard available == release else { return false }
         state = .installing(release)
         let plan = UpdateInstaller.Plan(release: release, source: source, target: app, bundleID: bundleID, home: home)
         do {
@@ -107,10 +127,11 @@ final class AppUpdater {
         }
     }
 
-    /// Opens `app` when this process has ended. If it does not end soon
-    /// (something refused to close), quitting later stays just quitting.
+    /// Opens `app` when this process has ended, or shows it in the Finder if
+    /// it does not open. If this process does not end soon (something
+    /// refused to close), quitting later stays just quitting.
     func restart(_ app: URL = Bundle.main.bundleURL) {
-        let script = "i=0; while /bin/kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && exit 0; /bin/sleep 0.2; done; exec /usr/bin/open \"$1\""
+        let script = "i=0; while /bin/kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && exit 0; /bin/sleep 0.2; done; /usr/bin/open \"$1\" || { /bin/sleep 1; /usr/bin/open \"$1\"; } || /usr/bin/open -R \"$1\""
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script, "restart", app.path]
@@ -132,7 +153,9 @@ enum Unsaved {
     }
 
     private static func hasText(_ view: NSView) -> Bool {
-        if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor, !text.string.isEmpty { return true }
+        // The field being typed in has its text in a text view as well, with
+        // what the input method is still composing.
+        if let text = view as? NSTextView, text.isEditable, !text.string.isEmpty { return true }
         if let field = view as? NSTextField, field.isEditable, !field.stringValue.isEmpty { return true }
         return view.subviews.contains(where: hasText)
     }

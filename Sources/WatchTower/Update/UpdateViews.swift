@@ -13,7 +13,7 @@ struct UpdateFooter: View {
             case .installing:
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("업데이트를 설치하는 중").foregroundStyle(Tokens.textSecondary) }
             case let .ready(release):
-                Button { updater.restart() } label: { Label("다시 시작해 \(release.version.label) 쓰기", systemImage: "arrow.clockwise") }
+                Button { updater.restartIfSaved() } label: { Label("다시 시작해 \(release.version.label) 쓰기", systemImage: "arrow.clockwise") }
                     .buttonStyle(WordButton()).help("새 버전이 설치됐습니다. 쓰던 글을 저장하거나 보낸 뒤 누르세요.")
             case .idle, .checking: EmptyView()
             }
@@ -29,6 +29,10 @@ struct UpdateFooter: View {
         } message: { _ in
             Text("지금은 \(updater.label)입니다. 내려받은 파일을 검증한 뒤 앱을 바꿉니다. 진행 중인 일감은 계속되고, 이전 버전은 하나 남겨 둡니다.")
         }
+        .alert("쓰던 글이 있습니다", isPresented: $updater.isLosing) {
+            Button("그래도 다시 시작", role: .destructive) { updater.restart() }
+            Button("취소", role: .cancel) {}
+        } message: { Text("다시 시작하면 저장하거나 보내지 않은 글이 사라집니다.") }
         .alert("업데이트", isPresented: isShown($updater.notice)) { Button("확인") {} } message: { Text(updater.notice ?? "") }
     }
 

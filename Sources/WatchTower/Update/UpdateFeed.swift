@@ -88,16 +88,17 @@ enum UpdateFeed {
     static func sumsName(_ version: ReleaseVersion) -> String { "SHA256SUMS-\(version).txt" }
 
     /// `…/releases/tag/v0.3.0` → 0.3.0. Anything else (no release yet, a
-    /// sign-in page of the network) is not a release.
-    static func version(at page: URL) -> ReleaseVersion? {
-        page.deletingLastPathComponent().lastPathComponent == "tag" ? ReleaseVersion(page.lastPathComponent) : nil
+    /// sign-in page of the network) is not a release. The path may change
+    /// with the repository's name; the site does not.
+    static func version(at page: URL, of base: URL) -> ReleaseVersion? {
+        page.host == base.host && page.deletingLastPathComponent().lastPathComponent == "tag" ? ReleaseVersion(page.lastPathComponent) : nil
     }
 
     /// The hash a SHA256SUMS file gives for `name` ("<hex>  <name>").
     static func hash(in sums: String, for name: String) -> String? {
         for line in sums.split(whereSeparator: \.isNewline) {
             let fields = line.split(separator: " ").map(String.init)
-            if fields.count == 2, fields[1] == name, fields[0].count == 64 { return fields[0].lowercased() }
+            if fields.count == 2, fields[1] == name, fields[0].count == 64, fields[0].allSatisfy(\.isHexDigit) { return fields[0].lowercased() }
         }
         return nil
     }
@@ -106,7 +107,7 @@ enum UpdateFeed {
     /// offered: a release without the files for this is not on offer.
     static func newer(than current: ReleaseVersion, from source: ReleaseSource) async throws -> ReleaseInfo? {
         let page = try await source.latestPage()
-        guard let version = version(at: page) else { throw UpdateError.feed("릴리스를 찾지 못함") }
+        guard let version = version(at: page, of: source.base) else { throw UpdateError.feed("릴리스를 찾지 못함") }
         guard version > current else { return nil }
         let files = source.base.appendingPathComponent("download/\(page.lastPathComponent)")
         let sums = String(decoding: try await source.read(files.appendingPathComponent(sumsName(version))), as: UTF8.self)
