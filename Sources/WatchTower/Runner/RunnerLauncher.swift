@@ -20,6 +20,9 @@ final class RunnerLauncher {
         }
     }
 
+    /// Tried again and again, and nothing moved.
+    func isStuck(_ folder: String) -> Bool { (last[realPath(folder)]?.tries ?? 0) >= 5 && !FolderLock.isHeld(folder) }
+
     /// The user just did something here: do not wait for the next try.
     func nudge(_ folder: String) { last[realPath(folder)] = nil }
 

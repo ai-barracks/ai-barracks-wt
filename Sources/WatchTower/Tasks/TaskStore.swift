@@ -65,7 +65,9 @@ struct TaskStore: Sendable {
             // Never start over on files a half-known task already changed.
             var broken = TaskState()
             broken.phase = .paused
-            broken.now = "이 일감의 상태를 읽지 못했습니다."
+            broken.isUnreadable = true
+            broken.hasSnapshot = FileManager.default.fileExists(atPath: snapshot(id).path)
+            broken.now = "이 일감의 상태를 읽지 못해 이어 할 수 없습니다. 중지한 뒤 바뀐 파일을 확인해 주세요."
             return TaskRecord(spec: spec, state: broken)
         }
         return TaskRecord(spec: spec, state: state)
@@ -88,8 +90,10 @@ struct TaskStore: Sendable {
     /// runner deletes one only after the state it led to is saved.
     func mail(_ id: String) -> [(file: URL, message: TaskMessage)] {
         letters(id).compactMap { file in
-            guard let message = read(TaskMessage.self, file) else {
-                try? FileManager.default.removeItem(at: file)
+            // Unreadable now may be readable later; damaged stays damaged.
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            guard let message = try? JSONDecoder().decode(TaskMessage.self, from: data) else {
+                try? FileManager.default.moveItem(at: file, to: file.deletingPathExtension().appendingPathExtension("bad"))
                 return nil
             }
             return (file, message)

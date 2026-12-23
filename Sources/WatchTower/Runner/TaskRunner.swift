@@ -44,7 +44,9 @@ final class TaskRunner {
 
     /// The next task that can move, after taking in what the user sent.
     private func pick() -> String? {
-        for record in mine() where store.hasMail(record.id) { TaskRun(id: record.id, store: store, program: program)?.readMail() }
+        for record in mine() where store.hasMail(record.id) {
+            guard TaskRun(id: record.id, store: store, program: program)?.readMail() != false else { return nil }
+        }
         let records = mine()
         if let holder = records.first(where: { $0.state.phase.holdsFolder }) {
             for record in records where store.hasMail(record.id) { TaskRun(id: record.id, store: store, program: program)?.refuseUndo() }
@@ -71,9 +73,14 @@ final class TaskRunner {
 enum RunnerNeed {
     /// Paused by a limit whose end is known and has come. An end that was
     /// already past when it was given is not trusted: it would loop.
+    static func goesOnAt(_ state: TaskState) -> Date? {
+        guard state.phase == .paused, let at = state.resumeAt, let paused = state.updatedAt, at > paused else { return nil }
+        return at
+    }
+
     static func canGoOn(_ state: TaskState, now: Date) -> Bool {
-        guard state.phase == .paused, let at = state.resumeAt, let paused = state.updatedAt else { return false }
-        return at > paused && now.timeIntervalSince(at) > 60
+        guard let at = goesOnAt(state) else { return false }
+        return now.timeIntervalSince(at) > 60
     }
 
     static func folders(_ records: [TaskRecord], hasMail: (String) -> Bool) -> Set<String> {

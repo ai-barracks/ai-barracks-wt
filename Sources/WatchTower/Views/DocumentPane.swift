@@ -60,8 +60,8 @@ struct DocumentPane: View {
         case let .markdown(text)? where !isPlain: MarkdownWebView(source: BarrackDocument.display(text)) { isPlain = true }
         case let .markdown(text)?, let .text(text)?:
             ScrollView { Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
-        case .image?: ImageReader(file: file)
-        case .pdf?: PDFReader(file: file)
+        case let .image(time)?: ImageReader(file: file).id(time)
+        case let .pdf(time)?: PDFReader(file: file).id(time)
         case let .unavailable(reason)?: EmptyNote(text: reason)
         case nil: Color.clear
         }

@@ -19,7 +19,7 @@ final class AgentProcess {
     /// Codex writes its final reply here.
     let replyFile: URL?
     /// No event for this long means the client hangs.
-    private let silence: TimeInterval = 3600
+    private let silence: TimeInterval = 3 * 3600
     private var reply: Data?
     private var error: String?
     private var isLimit = false
@@ -56,14 +56,15 @@ final class AgentProcess {
         var last = Date()
         while true {
             let batch = lines.take()
-            if !batch.isEmpty { last = .now }
+            // Only events count: a client stuck in printing warnings is stuck.
+            if batch.contains(where: { $0.hasPrefix("{") }) { last = .now }
             batch.forEach { take($0, onEvent) }
             if stopped() { return .stopped }
             if BoundedProcess.isShuttingDown { return .failed("실행기가 멈췄습니다.") }
             var info = siginfo_t()
             // WNOWAIT: `finish` reaps it after killing what it left running.
             if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0, info.si_pid == pid { return nil }
-            if Date().timeIntervalSince(last) > silence { return .failed("한 시간 동안 아무 반응이 없어 멈췄습니다.") }
+            if Date().timeIntervalSince(last) > silence { return .failed("세 시간 동안 아무 반응이 없어 멈췄습니다.") }
             usleep(150_000)
         }
     }

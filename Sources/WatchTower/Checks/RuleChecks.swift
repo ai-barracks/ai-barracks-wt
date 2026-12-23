@@ -107,12 +107,12 @@ extension Checks {
         let out = folder("snap/out", ["x.txt": "밖"])
         let snapshot = FolderSnapshot(folder: root, before: scratch.appendingPathComponent("snap/before"))
         guard snapshot.take() else { return expect(false, "폴더를 복제한다") }
-        expect(snapshot.changes().isEmpty, "막 복제한 폴더는 달라진 것이 없다", "\(snapshot.changes())")
+        expect(snapshot.changes() == [], "막 복제한 폴더는 달라진 것이 없다", "\(snapshot.changes() ?? [])")
         write("new", root.appendingPathComponent("edit.txt")); write("a", root.appendingPathComponent("made/deep/new.txt"))
         write("s2", root.appendingPathComponent("sessions/s.md")); write("h2", root.appendingPathComponent(".git/HEAD"))
         try? FileManager.default.removeItem(at: root.appendingPathComponent("gone.txt"))
         try? FileManager.default.removeItem(at: root.appendingPathComponent("sub"))
-        let changes = snapshot.changes()
+        guard let changes = snapshot.changes() else { return expect(false, "복제본과 비교한다") }
         expect(changes.map { "\($0.kind.rawValue) \($0.path)" } == ["modified edit.txt", "deleted gone.txt", "added made/deep/new.txt", "deleted sub/in.txt"],
                "추가·수정·삭제를 찾고 git과 세션 기록은 뺀다", "\(changes)")
         let ends = snapshot.ends(of: changes)
@@ -123,6 +123,32 @@ extension Checks {
         expect(text(root.appendingPathComponent("gone.txt")) == "user" && undo.skipped.contains("gone.txt"), "끝난 뒤 다시 바뀐 파일은 덮지 않고 알린다", "\(undo)")
         expect(undo.skipped.contains("sub/in.txt") && !FileManager.default.fileExists(atPath: out.appendingPathComponent("in.txt").path), "링크를 따라 폴더 밖에 쓰지 않는다", "\(undo)")
         expect(text(root.appendingPathComponent("sessions/s.md")) == "s2", "세션 기록은 되돌리지 않는다")
+        snapshotEdges()
+    }
+
+    private func snapshotEdges() {
+        let root = folder("edge/work", ["a.txt": "one", "b.txt": "b"])
+        let snapshot = FolderSnapshot(folder: root, before: scratch.appendingPathComponent("edge/before"))
+        guard snapshot.take() else { return expect(false, "폴더를 복제한다") }
+        write("two", root.appendingPathComponent("a.txt")); write("x", root.appendingPathComponent("made/x.txt"))
+        guard let changes = snapshot.changes() else { return expect(false, "복제본과 비교한다") }
+        let ends = snapshot.ends(of: changes)
+        // The same size and time, other words; and a folder the user made later.
+        let a = root.appendingPathComponent("a.txt")
+        var info = stat()
+        lstat(a.path, &info)
+        write("333", a)
+        let times = [info.st_atimespec, info.st_mtimespec]
+        utimensat(AT_FDCWD, a.path, times, 0)
+        try? FileManager.default.createDirectory(at: root.appendingPathComponent("mine"), withIntermediateDirectories: true)
+        let undo = snapshot.undo(changes, ends: ends)
+        expect(text(a) == "333" && undo.skipped == ["a.txt"], "크기와 시각이 같아도 내용이 바뀐 파일은 덮지 않는다", "\(undo)")
+        expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("mine").path) && !FileManager.default.fileExists(atPath: root.appendingPathComponent("made").path), "되돌릴 때 일감이 만든 폴더만 치운다")
+        let again = snapshot.undo(changes, ends: ends)
+        expect(again.restored == 1 && again.skipped == ["a.txt"], "도중에 꺼져 다시 되돌려도 이미 되돌린 것은 되돌린 것으로 센다", "\(again)")
+        try? FileManager.default.removeItem(at: snapshot.before)
+        expect(snapshot.changes() == nil && snapshot.undo([FileChange(path: "b.txt", kind: .added)], ends: snapshot.ends(of: [FileChange(path: "b.txt", kind: .added)])).restored == 0 && text(root.appendingPathComponent("b.txt")) == "b",
+               "복제본이 없으면 모든 파일을 새 파일로 보지 않고, 되돌리지도 않는다")
     }
 
     func stores() {
@@ -131,6 +157,10 @@ extension Checks {
         expect(store.all().map(\.id) == ["a", "b"] && store.load("a")?.state.phase == .queued, "맡긴 순서대로 읽고, 상태가 없으면 대기다")
         write("{", store.directory("a").appendingPathComponent("state.json"))
         expect(store.load("a")?.state.phase == .paused, "상태가 깨진 일감은 처음부터 다시 하지 않고 멈춘다")
+        let broken = store.load("a")?.state ?? TaskState()
+        expect(TaskFlow.apply(TaskMessage(kind: .resume), to: broken).phase == .paused && TaskFlow.apply(TaskMessage(kind: .stop), to: broken).phase == .stopped, "상태가 깨진 일감은 이어 할 수 없고 중지만 할 수 있다")
+        write("깨진 글", store.directory("b").appendingPathComponent("inbox/0-x.json"))
+        expect(store.mail("b").isEmpty && !store.hasMail("b") && FileManager.default.fileExists(atPath: store.directory("b").appendingPathComponent("inbox/0-x.bad").path), "읽을 수 없는 메시지는 지우지 않고 치워 둔다")
         try? store.send(TaskMessage(kind: .answer, decision: "q1", text: "첫째", at: Date(timeIntervalSince1970: 1)), to: "b")
         try? store.send(TaskMessage(kind: .stop, at: Date(timeIntervalSince1970: 2)), to: "b")
         let mail = store.mail("b")
@@ -184,6 +214,18 @@ extension Checks {
         (begun.session, begun.decisions[0].answer, begun.decisions[0].startedAt) = ("s", Decision.approve, .now)
         begun = TaskFlow.apply(TaskMessage(kind: .resume), to: TaskFlow.apply(TaskMessage(kind: .stop), to: begun))
         expect(begun.note?.contains("결과를 확인하지 못했다") == true && begun.answered.count == 1, "명령을 실행하다 중지했으면 다시 시작할 때 에이전트에게 알린다", begun.note ?? "nil")
+        var half = TaskFlow.take(reply(.ask, questions: [question], actions: [push]), permission: .entrust, into: TaskState(phase: .running, session: "s"))
+        half = TaskFlow.apply(TaskMessage(kind: .answer, decision: half.open[0].id, text: "파랑"), to: half)
+        half = TaskFlow.apply(TaskMessage(kind: .resume), to: TaskFlow.apply(TaskMessage(kind: .stop), to: half))
+        expect(half.note?.contains("답: 파랑") == true && half.note?.contains("git push") == false, "답한 뒤 중지해도 그 답은 남는다", half.note ?? "nil")
+        var told = TaskState(phase: .running)
+        told.note = "사용자의 결정"
+        if case let .work(prompt) = TaskFlow.next(spec(), told) { expect(prompt.contains("목표 글") && prompt.contains("사용자의 결정"), "대화 ID를 모르면 목표와 결정을 함께 전한다") }
+        let install = AgentReply.Action(title: "설치", command: "npm install x", why: "")
+        var loop = TaskState(phase: .running, allowed: ["npm install"])
+        var asked = 0
+        for _ in 0..<5 where asked == 0 { loop = TaskFlow.settle(spec(), TaskFlow.take(reply(.ask, actions: [install]), permission: .entrust, into: loop)); asked = loop.open.count }
+        expect(asked == 1 && loop.answered.count == 2, "저절로 허용된 같은 명령을 되풀이하면 다시 묻는다", "\(loop.answered.count)")
         let auto = TaskFlow.take(reply(.ask, actions: [push]), permission: .full, into: TaskState(phase: .running))
         expect(auto.open.isEmpty && !auto.gradeNext, "모두 허용은 명령을 묻지 않는다")
         expect(TaskFlow.take(reply(.blocked), permission: .entrust, into: TaskState(phase: .running)).open.first?.kind == .blocked, "막히면 사용자에게 묻는다")

@@ -59,7 +59,7 @@ struct TaskDetail: View {
         switch state.phase {
         case .running, .grading, .waiting, .queued: Button("중지") { model.stop(task) }.buttonStyle(WordButton())
         case .paused:
-            Button("이어 하기") { model.resume(task) }.buttonStyle(WordButton())
+            if state.isUnreadable != true { Button("이어 하기") { model.resume(task) }.buttonStyle(WordButton()) }
             Button("중지") { model.stop(task) }.buttonStyle(WordButton())
         case .done, .stopped:
             if state.phase == .stopped, state.undo == nil { Button("이어 하기") { model.resume(task) }.buttonStyle(WordButton()) }
@@ -82,6 +82,12 @@ struct TaskDetail: View {
 
     @ViewBuilder
     private var standing: some View {
+        if model.stuck.contains(spec.folder) {
+            HStack(spacing: 8) {
+                Text("일감을 진행할 프로그램이 시작되지 않고 있습니다. 앱을 다시 열거나 디스크 공간을 확인해 주세요.").foregroundStyle(Tokens.orange).fixedSize(horizontal: false, vertical: true)
+                Button("다시 시도") { model.retry(task) }.buttonStyle(WordButton())
+            }
+        }
         if state.phase == .queued {
             Text(model.isFolderBusy(task) ? "같은 배럭의 앞 일감이 끝나면 시작합니다." : "곧 시작합니다.")
         } else {
@@ -89,7 +95,7 @@ struct TaskDetail: View {
             if state.phase.isTerminal || state.phase == .waiting, !state.summary.isEmpty, state.summary != state.report {
                 Text(inline(state.summary)).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             }
-            if let at = state.resumeAt, state.phase == .paused { Text("한도가 풀리면 앱이 이어서 진행합니다: \(When.label(at, now: now))").foregroundStyle(Tokens.textSecondary).padding(.top, 4) }
+            if let at = RunnerNeed.goesOnAt(state) { Text("한도가 풀리면 앱이 이어서 진행합니다: \(When.label(at, now: now))").foregroundStyle(Tokens.textSecondary).padding(.top, 4) }
             if let undo = state.undo { undone(undo) }
         }
     }

@@ -23,12 +23,15 @@ enum TaskFlow {
             guard !state.phase.isTerminal else { return state }
             state.phase = .stopped
             state.now = "중지했습니다. 지금까지 바꾼 파일은 그대로 있습니다."
-            // A command that began may have done its work: say so when the task goes on.
-            let begun = state.decisions.filter { $0.startedAt != nil }
-            if !begun.isEmpty { state.note = Prompts.answers(begun) }
-            state.answered += begun
+            state.isUnreadable = nil
+            // Answers given stay given, and a command that began may have done
+            // its work: the agent hears both when the task goes on.
+            let kept = state.decisions.filter { $0.startedAt != nil || ($0.kind == .question && $0.answer != nil) }
+            if !kept.isEmpty { state.note = Prompts.answers(kept) }
+            state.answered += kept
             state.decisions = []
         case .resume:
+            guard state.isUnreadable != true else { return state }
             if state.phase == .paused { state.phase = .running; state.resumeAt = nil }
             if state.phase == .stopped { state.phase = .queued; state.undo = nil; state.endedAt = nil }
         case .undo: break
@@ -40,7 +43,12 @@ enum TaskFlow {
     static func next(_ spec: TaskSpec, _ state: TaskState) -> Step {
         guard state.open.isEmpty else { return .rest }
         if state.gradeNext { return .grade }
-        if state.session == nil { return .work(Prompts.start(spec)) }
+        let start = Prompts.start(spec)
+        guard state.session != nil else {
+            // Without a conversation the note alone would lose the goal.
+            guard let note = state.note, !note.hasPrefix(start) else { return .work(state.note ?? start) }
+            return .work(start + "\n\n" + note)
+        }
         if let note = state.note { return .work(note) }
         return .work(Prompts.goOn(spec))
     }
@@ -88,7 +96,7 @@ enum TaskFlow {
                      options: question.options, recommend: question.recommend)
         } + reply.actions.map { action in
             var decision = Decision(id: newID(), kind: .command, title: action.title, detail: action.why, command: action.command)
-            if permission == .full || CommandRule.isAllowed(action.command, by: state.allowed) { decision.answer = Decision.approve }
+            if permission == .full || CommandRule.isAllowed(action.command, by: state.allowed), !isRepeating(action.command, state) { decision.answer = Decision.approve }
             return decision
         }
         if state.decisions.isEmpty, reply.state == .blocked {
@@ -97,6 +105,13 @@ enum TaskFlow {
         }
         state.gradeNext = state.decisions.isEmpty
         return resting(state)
+    }
+
+    /// Commands that need no answer could go round forever: the same one a
+    /// third time, or very many, is asked again.
+    private static func isRepeating(_ command: String, _ state: TaskState) -> Bool {
+        let ran = state.answered.compactMap(\.command)
+        return ran.filter { $0 == command }.count >= 2 || ran.count >= 20
     }
 
     // MARK: Grading

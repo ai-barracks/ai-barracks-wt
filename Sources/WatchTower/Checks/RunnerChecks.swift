@@ -32,7 +32,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore()
+        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -225,6 +225,43 @@ extension Checks {
         drain(stage)
         expect(Date().timeIntervalSince(start) < 4 && seen(stage, "work/n").isEmpty, "상태를 저장하지 못하면 에이전트를 돌리지 않고 끝난다", "\(Date().timeIntervalSince(start))초, \(seen(stage, "work/n"))")
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+    }
+
+    /// The answer cannot be saved: it stays in the inbox for the next try.
+    private func answerKept() {
+        let stage = stage("kept")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        var state = TaskState(phase: .waiting, session: "s")
+        state.decisions = [Decision(id: "q", kind: .question, title: "색?", detail: "")]
+        try? stage.store.save(state, of: "t1")
+        try? stage.store.send(TaskMessage(kind: .answer, decision: "q", text: "파랑"), to: "t1")
+        let directory = stage.store.directory("t1").path
+        try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+        drain(stage)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+        expect(stage.store.hasMail("t1"), "답을 저장하지 못하면 답을 버리지 않는다")
+        script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+        drain(stage)
+        expect(self.state(stage).phase == .done && seen(stage, "work/prompt-1").contains("답: 파랑"), "저장할 수 있게 되면 그 답으로 이어 간다", self.state(stage).now)
+    }
+
+    /// A stopped task goes on after another one worked in the same folder.
+    private func resumedAfterAnother() {
+        let stage = stage("after-another")
+        try? stage.store.create(spec("t1", folder: stage.folder.path)); try? stage.store.create(spec("t2", folder: stage.folder.path))
+        script(stage, "work", 1, reply(.ask, questions: [.init(question: "?", why: "", options: [], recommend: "")]), shell: "echo a > a.txt")
+        drain(stage)
+        try? stage.store.send(TaskMessage(kind: .stop), to: "t1")
+        script(stage, "work", 2, reply(.ask, questions: [.init(question: "?", why: "", options: [], recommend: "")]))
+        drain(stage)
+        // t2 waits; t1 asks to go on; then t2 makes a file and ends.
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        script(stage, "work", 3, reply(), shell: "echo b > b.txt"); grade(stage, 1, [.met, .met])
+        script(stage, "work", 4, reply(), shell: "echo c > c.txt"); grade(stage, 2, [.met, .met])
+        try? stage.store.send(TaskMessage(kind: .answer, decision: state(stage, "t2").open.first?.id, text: "네"), to: "t2")
+        drain(stage)
+        expect(state(stage, "t1").phase == .done && state(stage, "t1").changes.map(\.path) == ["c.txt"], "이어 한 일감이 다른 일감의 파일을 제 것으로 세지 않는다", "\(state(stage, "t1").phase) \(state(stage, "t1").changes.map(\.path))")
     }
 
     /// The app's own store inside the barrack cannot be copied into itself.

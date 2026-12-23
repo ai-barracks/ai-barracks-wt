@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -22,12 +23,18 @@ struct FolderSnapshot: Sendable {
         let nanoseconds: Int
     }
 
-    /// The changed paths as they were when the task ended.
-    typealias Ends = [String: Entry]
+    /// The changed files and new folders as they were when the task ended.
+    struct Ends: Codable, Equatable, Sendable {
+        struct File: Codable, Equatable, Sendable { let entry: Entry; let hash: String? }
 
-    /// false: this disk cannot clone (not APFS, another volume).
+        var files: [String: File] = [:]
+        var folders: [String] = []
+    }
+
+    /// false: this disk cannot clone (not APFS, another volume). A copy that
+    /// is already there was never recorded as this task's: taken again.
     func take() -> Bool {
-        guard !FileManager.default.fileExists(atPath: before.path) else { return true }
+        try? FileManager.default.removeItem(at: before)
         return Self.clone(folder, to: before)
     }
 
@@ -35,10 +42,14 @@ struct FolderSnapshot: Sendable {
         clonefile(source.path, target.path, UInt32(CLONE_NOFOLLOW)) == 0
     }
 
-    func changes() -> [FileChange] {
-        let old = Self.entries(of: before), new = Self.entries(of: folder)
-        return Set(old.keys).union(new.keys).sorted().compactMap { path in
-            switch (old[path], new[path]) {
+    /// nil when the copy is gone: without it every file would look new.
+    /// What cannot be read on either side is left out, not taken for deleted.
+    func changes() -> [FileChange]? {
+        guard let old = Self.scan(before), let new = Self.scan(folder) else { return nil }
+        let hidden = old.unreadable.union(new.unreadable)
+        return Set(old.entries.keys).union(new.entries.keys).sorted().compactMap { path in
+            guard !hidden.contains(where: { path.hasPrefix($0 + "/") }) else { return nil }
+            switch (old.entries[path], new.entries[path]) {
             case let (a?, b?):
                 if a.kind == .directory && b.kind == .directory { return nil }
                 return isSame(path, a, b) ? nil : FileChange(path: path, kind: .modified)
@@ -50,26 +61,41 @@ struct FolderSnapshot: Sendable {
     }
 
     func ends(of changes: [FileChange]) -> Ends {
-        Dictionary(uniqueKeysWithValues: changes.compactMap { change in
-            Self.entry(folder.appendingPathComponent(change.path).path).map { (change.path, $0) }
-        })
+        let files = changes.compactMap { change in file(change.path).map { (change.path, $0) } }
+        let old = Self.scan(before)?.entries, new = Self.scan(folder)?.entries
+        let folders = old.flatMap { old in new?.filter { $0.value.kind == .directory && old[$0.key] == nil }.keys.sorted() } ?? []
+        return Ends(files: Dictionary(uniqueKeysWithValues: files), folders: folders)
     }
 
     /// Puts back what this task changed. A file changed again since then —
     /// by the user or by a later task — is left alone and named.
     func undo(_ changes: [FileChange], ends: Ends) -> UndoResult {
+        guard Self.scan(before) != nil else { return UndoResult(restored: 0, skipped: changes.map(\.path)) }
         var restored = 0
         var skipped: [String] = []
         for change in changes {
             let target = folder.appendingPathComponent(change.path)
-            guard isInside(target), Self.entry(target.path) == ends[change.path], putBack(change, at: target) else {
-                skipped.append(change.path)
-                continue
-            }
-            restored += 1
+            // Already back: an undo that broke off is only finished.
+            if isInside(target), isBack(change) || (file(change.path) == ends.files[change.path] && putBack(change, at: target)) { restored += 1 }
+            else { skipped.append(change.path) }
         }
-        removeNewEmptyDirectories()
+        // rmdir takes only empty folders.
+        for path in ends.folders.sorted(by: { $0.count > $1.count }) where isInside(folder.appendingPathComponent(path)) { rmdir(folder.appendingPathComponent(path).path) }
         return UndoResult(restored: restored, skipped: skipped)
+    }
+
+    private func isBack(_ change: FileChange) -> Bool {
+        let now = Self.entry(folder.appendingPathComponent(change.path).path)
+        guard change.kind != .added else { return now == nil }
+        guard let now, let old = Self.entry(before.appendingPathComponent(change.path).path) else { return false }
+        return isSame(change.path, old, now)
+    }
+
+    private func file(_ path: String) -> Ends.File? {
+        let url = folder.appendingPathComponent(path)
+        guard let entry = Self.entry(url.path) else { return nil }
+        let data = entry.kind == .file ? try? Data(contentsOf: url, options: .mappedIfSafe) : nil
+        return Ends.File(entry: entry, hash: data.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() })
     }
 
     private func putBack(_ change: FileChange, at target: URL) -> Bool {
@@ -84,12 +110,6 @@ struct FolderSnapshot: Sendable {
             return false
         }
         return true
-    }
-
-    private func removeNewEmptyDirectories() {
-        let old = Self.entries(of: before)
-        let added = Self.entries(of: folder).filter { $0.value.kind == .directory && old[$0.key] == nil }.keys
-        for path in added.sorted(by: { $0.count > $1.count }) { rmdir(folder.appendingPathComponent(path).path) }
     }
 
     /// The parent, with links followed, is still in this folder.
@@ -112,20 +132,25 @@ struct FolderSnapshot: Sendable {
         return FileManager.default.contentsEqual(atPath: old, andPath: new)
     }
 
-    /// Every entry below `root` by relative path. Links are entries, not followed.
-    static func entries(of root: URL) -> [String: Entry] {
-        var result: [String: Entry] = [:]
-        func walk(_ directory: String, prefix: String) {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {
+    /// Every entry below `root` by relative path, and the folders that could
+    /// not be listed. Links are entries, not followed. nil without the root.
+    static func scan(_ root: URL) -> (entries: [String: Entry], unreadable: Set<String>)? {
+        guard let top = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return nil }
+        var entries: [String: Entry] = [:]
+        var unreadable: Set<String> = []
+        func walk(_ names: [String], prefix: String) {
+            for name in names {
                 if keptAnywhere.contains(name) || (prefix.isEmpty && keptAtRoot.contains(name)) { continue }
-                let path = directory + "/" + name
+                let path = root.path + "/" + prefix + name
                 guard let found = entry(path) else { continue }
-                result[prefix + name] = found
-                if found.kind == .directory { walk(path, prefix: prefix + name + "/") }
+                entries[prefix + name] = found
+                guard found.kind == .directory else { continue }
+                if let inner = try? FileManager.default.contentsOfDirectory(atPath: path) { walk(inner, prefix: prefix + name + "/") }
+                else { unreadable.insert(prefix + name) }
             }
         }
-        walk(root.path, prefix: "")
-        return result
+        walk(top, prefix: "")
+        return (entries, unreadable)
     }
 
     static func entry(_ path: String) -> Entry? {

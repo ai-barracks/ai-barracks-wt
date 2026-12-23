@@ -88,7 +88,7 @@ struct DecisionsView: View {
             ForEach(model.unsent(task)) { decision in DecisionCard(decision: decision) { text, always in model.answer(task, decision, text, always: always) } }
             if task.state.phase == .paused {
                 Text(task.state.now).foregroundStyle(Tokens.textSecondary).fixedSize(horizontal: false, vertical: true)
-                HStack { Button("이어 하기") { model.resume(task) }; Button("중지") { model.stop(task) } }
+                HStack { if task.state.isUnreadable != true { Button("이어 하기") { model.resume(task) } }; Button("중지") { model.stop(task) } }
             }
         }
         .padding(14)

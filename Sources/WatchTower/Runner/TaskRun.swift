@@ -26,31 +26,40 @@ final class TaskRun {
 
     // MARK: Messages
 
-    func readMail() {
+    /// false when what it led to could not be saved: the messages stay.
+    @discardableResult
+    func readMail() -> Bool {
         let mail = store.mail(id)
-        guard !mail.isEmpty else { return }
+        guard !mail.isEmpty else { return true }
         let undo = mail.contains { $0.message.kind == .undo }
         let wasStopped = state.phase == .stopped
         let wasTerminal = state.phase.isTerminal
         for (_, message) in mail { state = TaskFlow.apply(message, to: state) }
-        if wasStopped, state.phase == .queued { renewSnapshot() }
-        if !wasTerminal, state.phase.isTerminal { _ = end() } else { save() }
+        if wasStopped, state.phase == .queued { try? FileManager.default.removeItem(at: store.undone(id)) }
+        guard !wasTerminal && state.phase.isTerminal ? end() : saved() else { return false }
         // An undo stays until the folder is free (`undoIfAsked`).
         store.discard(mail.filter { !(undo && $0.message.kind == .undo && state.phase.isTerminal) }.map(\.file))
+        return true
     }
 
     func undoIfAsked() {
         let asked = store.mail(id).filter { $0.message.kind == .undo }.map(\.file)
         guard !asked.isEmpty else { return }
-        // What the user made meanwhile looks like the task's work: keep a way back.
-        try? FileManager.default.removeItem(at: store.undone(id))
-        if state.hasSnapshot, state.undo == nil, FolderSnapshot.clone(folder, to: store.undone(id)), let data = try? Data(contentsOf: endsFile),
-           let ends = try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: data) {
+        if state.hasSnapshot, state.undo == nil, let ends = savedEnds, keepForRedo() {
             state.undo = snapshot.undo(state.changes, ends: ends)
-            save()
+            guard saved() else { return }
         }
         store.discard(asked)
     }
+
+    /// What the user made meanwhile looks like the task's work: keep a way
+    /// back. One that is there already is from an undo that broke off, and is
+    /// the folder as it really was.
+    private func keepForRedo() -> Bool {
+        FileManager.default.fileExists(atPath: store.undone(id).path) || FolderSnapshot.clone(folder, to: store.undone(id))
+    }
+
+    private var savedEnds: FolderSnapshot.Ends? { (try? Data(contentsOf: endsFile)).flatMap { try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: $0) } }
 
     /// Another task holds the folder: putting files back now would mix with it.
     func refuseUndo() { store.discard(store.mail(id).filter { $0.message.kind == .undo }.map(\.file)) }
@@ -58,11 +67,7 @@ final class TaskRun {
     /// Going on with a stopped task: when the folder has changed since, the
     /// old copy would count other changes as this task's.
     private func renewSnapshot() {
-        let saved = (try? Data(contentsOf: endsFile)).flatMap { try? JSONDecoder().decode(FolderSnapshot.Ends.self, from: $0) }
-        let changes = snapshot.changes()
-        guard changes != state.changes || snapshot.ends(of: changes) != saved else { return }
-        try? FileManager.default.removeItem(at: snapshot.before)
-        state.hasSnapshot = false
+        guard let changes = snapshot.changes(), changes == state.changes, snapshot.ends(of: changes) == savedEnds else { return state.hasSnapshot = false }
     }
 
     // MARK: Steps
@@ -78,11 +83,15 @@ final class TaskRun {
             return saved()
         }
         if state.startedAt == nil { state.startedAt = .now }
-        if !state.hasSnapshot, state.phase == .queued { state.hasSnapshot = snapshot.take() }
+        if state.phase == .queued {
+            // Now, not when the user asked: other tasks may have run in between.
+            if state.hasSnapshot { renewSnapshot() }
+            if !state.hasSnapshot { state.hasSnapshot = snapshot.take() }
+        }
         while !state.phase.isTerminal, state.phase != .paused {
-            if stopAsked() { readMail(); return true }
+            if stopAsked() { return readMail() }
             runApproved()
-            if stopAsked() { readMail(); return true }
+            if stopAsked() { return readMail() }
             state = TaskFlow.settle(spec, state)
             if state.phase.isTerminal { break }
             switch TaskFlow.next(spec, state) {
@@ -124,7 +133,7 @@ final class TaskRun {
         state.phase = .running
         state.now = state.session == nil ? "목표를 읽고 시작하는 중" : "이어서 진행하는 중"
         // Kept until the agent acts on it: a turn that dies first is told again.
-        state.note = state.session == nil ? nil : prompt
+        state.note = prompt == Prompts.start(spec) ? nil : prompt
         guard saved() else { return pauseUnsaved() }
         let setup = setup(schema: AgentReply.schema, name: "work")
         let command = ClientCommand.work(spec, session: state.session, prompt: prompt, hasSnapshot: state.hasSnapshot, setup: setup)
@@ -233,11 +242,12 @@ final class TaskRun {
         return ClientCommand.Setup(schema: file, reply: directory.appendingPathComponent("\(name)-reply.json"), program: program, codexServers: servers)
     }
 
-    private func snapshotChanges() -> [FileChange] { state.hasSnapshot ? snapshot.changes() : [] }
+    private func snapshotChanges() -> [FileChange] { state.hasSnapshot ? snapshot.changes() ?? state.changes : [] }
 
     private func end() -> Bool {
         state.changes = snapshotChanges()
         state.endedAt = .now
+        if state.hasSnapshot, snapshot.changes() == nil { state.hasSnapshot = false }
         if state.hasSnapshot, let data = try? JSONEncoder().encode(snapshot.ends(of: state.changes)) { try? data.write(to: endsFile, options: .atomic) }
         return saved()
     }

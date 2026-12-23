@@ -19,7 +19,8 @@ enum FileTree {
 }
 
 enum FileContent: Equatable, Sendable {
-    case markdown(String), text(String), image, pdf, unavailable(String)
+    /// Pictures carry their time: the same path may get another picture.
+    case markdown(String), text(String), image(Date?), pdf(Date?), unavailable(String)
 
     var text: String? {
         switch self {
@@ -30,8 +31,9 @@ enum FileContent: Equatable, Sendable {
 
     static func of(_ file: URL, limit: Int = TowerInfo.maxTextBytes) -> FileContent {
         let type = file.pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp", "icns"].contains(type) { return .image }
-        if type == "pdf" { return .pdf }
+        let time = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp", "icns"].contains(type) { return .image(time) }
+        if type == "pdf" { return .pdf(time) }
         guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return .unavailable("파일을 찾을 수 없습니다.") }
         guard size <= limit else { return .unavailable("파일이 커서 여기서 열지 않습니다. Finder에서 여세요.") }
         guard let data = try? Data(contentsOf: file), !data.contains(0), let text = String(data: data, encoding: .utf8) else { return .unavailable("미리 볼 수 없는 형식입니다.") }

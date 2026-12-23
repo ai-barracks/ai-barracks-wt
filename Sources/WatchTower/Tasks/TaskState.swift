@@ -94,6 +94,8 @@ struct TaskState: Codable, Equatable, Sendable {
     /// Written to the agent when the task goes on.
     var note: String?
     var resumeAt: Date?
+    /// The saved state was damaged: it can only be stopped.
+    var isUnreadable: Bool?
     var undo: UndoResult?
     var startedAt: Date?
     var endedAt: Date?

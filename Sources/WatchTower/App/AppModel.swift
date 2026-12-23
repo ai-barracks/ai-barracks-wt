@@ -30,6 +30,10 @@ final class AppModel {
     @ObservationIgnored private let launcher = RunnerLauncher()
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var stamps: [String: Date] = [:]
+    /// How often a sent answer was neither waiting nor taken in.
+    @ObservationIgnored private var misses: [String: Int] = [:]
+    /// Folders whose runner does not get going.
+    private(set) var stuck: Set<String> = []
     @ObservationIgnored private var loop: Task<Void, Never>?
     private var defaults: [String: TaskDefaults]
 
@@ -86,6 +90,7 @@ final class AppModel {
             changed = true
             return store.load(id)
         }
+        restoreLostAnswers()
         guard changed else { return }
         notifier.tell(from: old, to: new)
         tasks = new
@@ -93,9 +98,24 @@ final class AppModel {
         NSApp?.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
     }
 
+    /// An answer that is no longer on its way and changed nothing: ask again
+    /// instead of hiding the question.
+    private func restoreLostAnswers() {
+        for key in sent {
+            guard let id = key.split(separator: "/").first.map(String.init), !store.hasMail(id) else { misses[key] = 0; continue }
+            misses[key, default: 0] += 1
+            if misses[key, default: 0] > 3 { sent.remove(key); misses[key] = nil }
+        }
+    }
+
+    func retry(_ task: TaskRecord) { launcher.nudge(task.spec.folder); stuck.remove(task.spec.folder) }
+
     func runWhatIsNeeded() {
         for task in tasks where RunnerNeed.canGoOn(task.state, now: .now) && !store.hasMail(task.id) { resume(task) }
-        launcher.start(for: RunnerNeed.folders(tasks) { store.hasMail($0) })
+        let folders = RunnerNeed.folders(tasks) { store.hasMail($0) }
+        launcher.start(for: folders)
+        let now = Set(tasks.map(\.spec.folder).filter { folders.contains(realPath($0)) && launcher.isStuck($0) })
+        if now != stuck { stuck = now }
     }
 
     // MARK: Rules of the screen
