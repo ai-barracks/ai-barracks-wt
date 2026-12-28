@@ -193,7 +193,7 @@ final class TaskRun {
         let checkGrade = check.map { CheckCommand.grade($0, before: state.checkBefore, origin: origin, askedOnce: askedOnce) }
         var failures: [GraderFailure] = []
         for client in spec.graders {
-            switch askGrader(client, in: copy) {
+            switch askGrader(client, in: copy, check: check, origin: origin) {
             case let .success(grades):
                 let round = GradeRound(number: state.rounds.count + 1, by: client, at: .now, grades: grades, check: checkGrade, checkOrigin: origin)
                 state = TaskFlow.take(round, spec: spec, into: state)
@@ -236,9 +236,9 @@ final class TaskRun {
     private struct GraderFailure: Error { let message: String; var isStop = false; var resumeAt: Date? }
 
     /// A grading that skips a criterion is asked again once.
-    private func askGrader(_ client: Client, in copy: URL) -> Result<[Grade], GraderFailure> {
+    private func askGrader(_ client: Client, in copy: URL, check: CheckRun?, origin: CheckOrigin?) -> Result<[Grade], GraderFailure> {
         let setup = setup(schema: GradeReply.schema, name: "grade")
-        let prompt = Prompts.grade(spec, state: state, before: state.hasSnapshot ? snapshot.before.path : nil)
+        let prompt = Prompts.grade(spec, state: state, before: state.hasSnapshot ? snapshot.before.path : nil, check: check, origin: origin)
         var message = "\(client.label)의 채점에 빠진 기준이 있습니다."
         for _ in 0..<2 {
             let process = AgentProcess(client: client, command: .grade(by: client, prompt: prompt, setup: setup), folder: copy,

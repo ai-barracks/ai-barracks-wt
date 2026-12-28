@@ -408,6 +408,8 @@ extension Checks {
         let (stage, asked) = checked("same", "cat result.txt; exit 1", works: [1: "echo x > made.txt"])
         expect(seen(stage, "work/n") == "1\n" && asked.phase == .waiting && asked.rounds.map(\.checkOrigin) == [.same] && asked.open.map(\.options) == [[Decision.accept]],
                "시작 전에도 같은 내용으로 실패한 확인은 다시 시키지 않고 묻는다", told(stage, asked))
+        let prompt = seen(stage, "grade/prompt-1")
+        expect(prompt.contains("> cat result.txt; exit 1\n> 종료 코드 1\n> 1 failed\n시작 전에도 같은 내용으로 실패했다."), "채점자는 확인 명령과 그 결과, 시작 전과의 구분을 받는다", prompt)
         try? stage.store.send(TaskMessage(kind: .answer, decision: asked.open.first?.id, text: Decision.accept), to: "t1")
         drain(stage)
         let now = state(stage)
@@ -458,18 +460,21 @@ extension Checks {
         try? store.create(spec(folder: stage.folder.path, check: "case $PWD in *grade-before) sleep 30;; esac; exit 1"))
         script(stage, "work", 1, reply())
         let seen = Seen()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            seen.line = store.load("t1")?.state.now ?? ""
+        DispatchQueue.global().async {
+            for _ in 0..<100 where !seen.line.hasPrefix("시작 전") {
+                usleep(200_000)
+                seen.line = store.load("t1")?.state.now ?? ""
+            }
+            seen.sent = .now
             try? store.send(TaskMessage(kind: .stop), to: "t1")
         }
-        let start = Date()
         drain(stage)
         let now = state(stage)
         expect(seen.line == "시작 전 상태에서도 확인 명령을 돌려 보는 중", "시작 전 확인을 하는 동안 그렇게 보인다", seen.line)
-        expect(now.phase == .stopped && now.checkBefore == nil && Date().timeIntervalSince(start) < 10, "시작 전 확인을 하다 중지하면 바로 멈추고 그 결과는 남기지 않는다", told(stage, now))
+        expect(now.phase == .stopped && now.checkBefore == nil && Date().timeIntervalSince(seen.sent) < 10, "시작 전 확인을 하다 중지하면 바로 멈추고 그 결과는 남기지 않는다", told(stage, now))
     }
 
-    private final class Seen: @unchecked Sendable { var line = "" }
+    private final class Seen: @unchecked Sendable { var line = "", sent = Date.distantPast }
 
     /// The app's own store inside the barrack cannot be copied into itself.
     private func aroundStore() {
