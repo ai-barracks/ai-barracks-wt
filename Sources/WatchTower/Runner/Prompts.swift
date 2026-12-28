@@ -61,7 +61,12 @@ enum Prompts {
 
     static func rework(_ round: GradeRound, criteria: [Criterion], word: String?) -> String {
         let names = Dictionary(uniqueKeysWithValues: criteria.map { ($0.id, $0.text) })
-        let lines = (round.unmet + round.unverified).map { "- \($0.id) \(names[$0.id] ?? "확인 명령"): \($0.verdict.label). \($0.evidence)" }
+        let lines = (round.unmet + round.unverified).map { grade in
+            let line = "- \(grade.id) \(names[grade.id] ?? "확인 명령"): \(grade.verdict.label). \(grade.evidence)"
+            guard grade.id == CheckCommand.id, round.checkOrigin == .same else { return line }
+            // The user's own words may be about this very failure.
+            return line + (word == nil ? "\n  목표나 기준이 요구하지 않으면 이 실패는 고치지 않는다." : "\n  목표나 기준, 사용자의 말이 요구하지 않으면 이 실패는 고치지 않는다.")
+        }
         return (word.map { "사용자의 말: \($0)\n\n" } ?? "")
             + "채점에서 아직 채우지 못한 기준이 있다. 원인을 찾아 고친 뒤 다시 끝낸다. 채점자가 틀렸다고 보면 근거를 summary에 적는다.\n" + lines.joined(separator: "\n")
     }

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update] [--light]`:
+/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update|check|accepted] [--light]`:
 /// draws a screen with made-up content, off screen. For looking at the
 /// design and for the README; nothing is read or started.
 @MainActor
@@ -10,7 +10,9 @@ enum Snapshot {
         guard let out = value("--snapshot", in: arguments) else { return 2 }
         let view = value("--view", in: arguments) ?? "task"
         let place: Place = view == "decisions" ? .decisions : .barrack(Demo.barracks[0].path)
-        let model = AppModel(barracks: Demo.barracks, tasks: Demo.tasks, place: place, selected: view == "done" ? "4" : "1", updater: Demo.updater(offers: view == "update"))
+        let checks = ["check": Demo.brokenCheck(accepted: false), "accepted": Demo.brokenCheck(accepted: true)]
+        let model = AppModel(barracks: Demo.barracks, tasks: checks[view].map { [$0] } ?? Demo.tasks, place: place,
+                             selected: checks[view]?.id ?? (view == "done" ? "4" : "1"), updater: Demo.updater(offers: view == "update"))
         let light = arguments.contains("--light")
         NSApplication.shared.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let size = view == "new" ? NSSize(width: 580, height: 560) : NSSize(width: 1180, height: 780)
@@ -52,6 +54,19 @@ private enum Demo {
     static func spec(_ id: String, _ barrack: String, _ goal: String, _ client: Client, _ criteria: String, parallel: Bool = false) -> TaskSpec {
         TaskSpec(id: id, barrackName: barrack, folder: home.appendingPathComponent(barrack).path, goal: goal, criteria: Criterion.list(from: criteria), client: client, permission: .entrust,
                  parallel: parallel, grader: client.other, check: barrack == "shop-api" ? "npm test" : nil, createdAt: .now)
+    }
+
+    /// A check that failed before the task too: asked about, then ended all the same.
+    static func brokenCheck(accepted: Bool) -> TaskRecord {
+        let spec = spec("5", "shop-api", "주문 목록을 최근 순서로 보여 준다", .claude, "최근 주문이 맨 위에 나온다")
+        let run = CheckRun(command: "npm test", exitCode: 1, tail: "FAIL test/export.test.ts\n  쉼표가 든 상품명을 따옴표로 감싼다\nTests: 1 failed, 41 passed", digest: "same")
+        let round = GradeRound(number: 1, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .met, evidence: "주문 세 건을 넣어 보니 최근 것부터 나옵니다.")],
+                               check: CheckCommand.grade(run, before: run, origin: .same, askedOnce: false), checkOrigin: .same)
+        var state = TaskFlow.take(round, spec: spec, into: TaskState(phase: .grading, summary: "목록을 최근 순서로 바꿨습니다."))
+        state.startedAt = Date().addingTimeInterval(-9 * 60)
+        guard accepted else { return TaskRecord(spec: spec, state: state) }
+        state = TaskFlow.apply(TaskMessage(kind: .answer, decision: state.open.first?.id, text: Decision.accept), to: state)
+        return TaskRecord(spec: spec, state: TaskFlow.settle(spec, state))
     }
 
     static var tasks: [TaskRecord] {

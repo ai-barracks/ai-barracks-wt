@@ -53,8 +53,8 @@ enum TaskFlow {
         return .work(Prompts.goOn(spec))
     }
 
-    /// Takes in fully answered decisions: confirms and "여기서 끝내기" settle
-    /// here; everything else becomes the next prompt.
+    /// Takes in fully answered decisions: confirms, "여기서 끝내기" and "실패를
+    /// 알고 끝내기" settle here; everything else becomes the next prompt.
     static func settle(_ spec: TaskSpec, _ state: TaskState) -> TaskState {
         guard !state.decisions.isEmpty, state.open.isEmpty else { return state }
         var state = state
@@ -70,13 +70,17 @@ enum TaskFlow {
             return state
         }
         state.roundsUsed = 0
-        let confirmed = Set(decided.filter { $0.kind == .confirm && $0.answer == Decision.confirmed }.compactMap(\.criterion))
+        let confirmed = Set(decided.filter { $0.kind == .confirm && !$0.isAboutFailedCheck && $0.answer == Decision.confirmed }.compactMap(\.criterion))
         let grades = round.grades.map { confirmed.contains($0.id) ? Grade(id: $0.id, verdict: .met, evidence: "사용자가 직접 확인했습니다.") : $0 }
         let check = round.check.map { confirmed.contains($0.id) ? Grade(id: $0.id, verdict: .met, evidence: "사용자가 확인했습니다.") : $0 }
-        round = GradeRound(number: round.number, by: round.by, at: round.at, grades: grades, check: check)
+        round = GradeRound(number: round.number, by: round.by, at: round.at, grades: grades, check: check, checkOrigin: round.checkOrigin)
         state.rounds[state.rounds.count - 1] = round
         if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
-        let words = decided.compactMap(\.answer).filter { ![Decision.confirmed, Decision.retry].contains($0) }
+        // The check stays failed: the user knows, and that is all that changed.
+        if decided.contains(where: \.acceptsFailedCheck), round.grades.allSatisfy({ $0.verdict == .met }) {
+            return finished(state, "기준은 모두 충족했습니다. 확인 명령은 실패한 채로 끝냈습니다.")
+        }
+        let words = decided.filter { !$0.acceptsFailedCheck }.compactMap(\.answer).filter { ![Decision.confirmed, Decision.retry].contains($0) }
         state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"))
         return state
     }
@@ -133,10 +137,20 @@ enum TaskFlow {
         }
         let names = Dictionary(uniqueKeysWithValues: spec.gradedCriteria.map { ($0.id, $0.text) })
         state.decisions = round.unverified.map { grade in
-            Decision(id: newID(), kind: .confirm, title: "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
-                     options: [Decision.confirmed], criterion: grade.id)
+            let failed = grade.id == CheckCommand.id ? failedCheck(round.checkOrigin) : nil
+            return Decision(id: newID(), kind: .confirm, title: failed ?? "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
+                            options: [failed == nil ? Decision.confirmed : Decision.accept], criterion: grade.id)
         }
         return resting(state)
+    }
+
+    /// What to ask about a check that failed before the task too.
+    private static func failedCheck(_ origin: CheckOrigin?) -> String? {
+        switch origin {
+        case .same: "확인 명령이 시작 전부터 실패합니다. 이대로 끝낼까요?"
+        case .different: "확인 명령이 시작 전과 다르게 실패합니다. 이대로 끝낼까요?"
+        case .new, .unknown, nil: nil
+        }
     }
 
     /// Never used again: an answer that arrives late must not fit another decision.

@@ -78,15 +78,36 @@ extension Checks {
         expect(CheckCommand.value(inYAML: "name: x\ncheck: \"make test\" # 시험\n") == "make test", "agent.yaml의 확인 명령: 따옴표")
         expect(CheckCommand.value(inYAML: "check: npm test  # 시험") == "npm test", "agent.yaml의 확인 명령: 주석")
         expect(CheckCommand.value(inYAML: "x:\n  check: no\n") == nil && CheckCommand.value(inYAML: "check:\n") == nil, "안쪽 값이나 빈 값은 확인 명령이 아니다")
-        expect(CheckCommand.grade("t", status: 1, output: "sandbox_apply: Operation not permitted").verdict == .cannotVerify, "격리 때문에 못 돌린 확인은 실패가 아니다")
         let copy = folder("check", ["a.txt": "x"])
-        expect(CheckCommand.run("test -f a.txt", in: copy) { false }.verdict == .met, "확인 명령: 종료 코드 0은 충족")
-        expect(CheckCommand.run("echo no; exit 3", in: copy) { false }.evidence.contains("종료 코드 3"), "확인 명령: 실패는 코드와 출력을 남긴다")
+        func grade(_ run: CheckRun) -> Grade { CheckCommand.grade(run, before: nil, origin: CheckCommand.origin(now: run, before: nil), askedOnce: false) }
+        expect(grade(CheckCommand.measured("t", status: 1, output: Data("sandbox_apply: Operation not permitted".utf8), in: copy)).verdict == .cannotVerify, "격리 때문에 못 돌린 확인은 실패가 아니다")
+        expect(grade(CheckCommand.measure("test -f a.txt", in: copy) { false }).verdict == .met, "확인 명령: 종료 코드 0은 충족")
+        expect(grade(CheckCommand.measure("echo no; exit 3", in: copy) { false }).evidence.contains("종료 코드 3"), "확인 명령: 실패는 코드와 출력을 남긴다")
+        comparing(copy)
         let outside = NSHomeDirectory() + "/.aibwt-check-\(UUID().uuidString.prefix(6))"
-        _ = CheckCommand.run("touch \(ShellQuote.quote(outside))", in: copy) { false }
+        _ = CheckCommand.measure("touch \(ShellQuote.quote(outside))", in: copy) { false }
         expect(!FileManager.default.fileExists(atPath: outside), "확인 명령은 사용자의 다른 파일을 쓰지 못한다")
         try? FileManager.default.removeItem(atPath: outside)
     }
+
+    private func comparing(_ copy: URL) {
+        let failed = CheckCommand.measured("t", status: 1, output: Data("1 failed".utf8), in: copy)
+        let origin = CheckCommand.origin(now: failed, before: nil)
+        expect(origin == .unknown && CheckCommand.grade(failed, before: nil, origin: origin, askedOnce: false).verdict == .unmet, "시작 전 상태를 돌릴 수 없으면 지금처럼 미충족이다", "\(String(describing: origin))")
+        let place = scratch.appendingPathComponent("t1/grade"), before = scratch.appendingPathComponent("t1/grade-before")
+        let now = CheckCommand.digest("\u{1B}[31mFAIL\u{1B}[0m \(place.path)/a.py:3\nb took 35 ms\nok c (7 ms)\nRan 3 tests in 0.12s\n", in: place)
+        let old = CheckCommand.digest("ok c\nb took 1 ms\nFAIL \(before.path)/a.py:3\nRan 3 tests in 3.4s\n", in: before)
+        expect(now != nil && now == old, "폴더 경로와 걸린 시간만 다른 출력은 같다", "\(now ?? "nil") \(old ?? "nil")")
+        expect(CheckCommand.digest("1 failed", in: place) != CheckCommand.digest("2 failed", in: place) && CheckCommand.digest(" \n", in: place) == nil, "개수가 다르면 다르고, 빈 출력은 견줄 수 없다")
+    }
+
+    /// As 0.3.0 and 0.3.1 wrote it: no `checkBefore`, no `checkOrigin`.
+    private static let savedBefore = """
+    {"allowed":[],"answered":[],"changes":[{"kind":"modified","path":"notes.py"}],"decided":["정함"],"done":["했음"],"gradeNext":false,"hasSnapshot":true,
+    "decisions":[{"detail":"`make test` 종료 코드 1","id":"d1","kind":"unmet","options":["더 시키기","여기서 끝내기"],"recommend":"","title":"더 시킬까요?"}],
+    "now":"결정을 기다리는 중입니다.","phase":"waiting","report":"","rounds":[{"at":820189791.5,"by":"claude","check":{"evidence":"`make test` 종료 코드 1","id":"check","verdict":"unmet"},
+    "grades":[{"evidence":"근거","id":"c1","verdict":"met"},{"evidence":"근거","id":"c2","verdict":"met"}],"number":3}],"roundsUsed":3,"session":"sess-1","startedAt":820189776.9,"summary":"요약","unverified":[],"updatedAt":820189791.9}
+    """
 
     func guards() {
         let root = folder("guard/barrack", ["a.txt": "x"]), out = folder("guard/out")
@@ -157,6 +178,11 @@ extension Checks {
         expect(store.all().map(\.id) == ["a", "b"] && store.load("a")?.state.phase == .queued, "맡긴 순서대로 읽고, 상태가 없으면 대기다")
         write("{", store.directory("a").appendingPathComponent("state.json"))
         expect(store.load("a")?.state.phase == .paused, "상태가 깨진 일감은 처음부터 다시 하지 않고 멈춘다")
+        write(Self.savedBefore, store.directory("a").appendingPathComponent("state.json"))
+        let saved = store.load("a")?.state ?? TaskState()
+        expect(saved.phase == .waiting && saved.session == "sess-1" && saved.open.first?.kind == .unmet && saved.rounds.last?.check?.verdict == .unmet && saved.roundsUsed == 3
+            && saved.checkBefore == nil && saved.rounds.last?.checkOrigin == nil, "0.3.0이 저장한 상태를 그대로 읽는다", saved.now)
+        write("{", store.directory("a").appendingPathComponent("state.json"))
         let broken = store.load("a")?.state ?? TaskState()
         expect(TaskFlow.apply(TaskMessage(kind: .resume), to: broken).phase == .paused && TaskFlow.apply(TaskMessage(kind: .stop), to: broken).phase == .stopped, "상태가 깨진 일감은 이어 할 수 없고 중지만 할 수 있다")
         write("깨진 글", store.directory("b").appendingPathComponent("inbox/0-x.json"))
@@ -258,6 +284,30 @@ extension Checks {
         expect(seen.phase == .done && seen.rounds.last?.isMet == true, "사용자가 확인하면 끝난다")
         let wrong = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: unsure.open[0].id, text: "글자가 작아요"), to: unsure))
         expect(wrong.phase != .done && wrong.note?.contains("글자가 작아요") == true, "사용자가 아니라고 하면 그 말로 다시 시킨다")
+        checkFailedBefore(running)
+    }
+
+    /// The check failed before the task too, and the user answers.
+    private func checkFailedBefore(_ running: TaskState) {
+        func asked(_ second: Verdict) -> TaskState {
+            let round = GradeRound(number: 1, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .met, evidence: ""), Grade(id: "c2", verdict: second, evidence: "")],
+                                   check: Grade(id: "check", verdict: .cannotVerify, evidence: "코드 1"), checkOrigin: .same)
+            return TaskFlow.take(round, spec: spec(), into: running)
+        }
+        func answered(_ state: TaskState, _ words: [String]) -> TaskState {
+            TaskFlow.settle(spec(), zip(state.open, words).reduce(state) { TaskFlow.apply(TaskMessage(kind: .answer, decision: $1.0.id, text: $1.1), to: $0) })
+        }
+        let one = asked(.met), two = asked(.cannotVerify)
+        let typed = answered(one, [Decision.confirmed])
+        expect(typed.phase == .done && typed.rounds.last?.check?.verdict == .cannotVerify, "실패한 확인 명령은 \"충족\"이라고 적어도 충족이 되지 않는다")
+        let both = answered(two, [Decision.confirmed, Decision.accept])
+        expect(two.open.map(\.options) == [[Decision.confirmed], [Decision.accept]] && both.phase == .done && both.label == "끝냄 (확인 명령 실패)", "나머지 기준도 사용자가 확인하면 끝난다", both.label)
+        let small = answered(two, ["글자가 작아요", Decision.accept])
+        expect(small.phase != .done && small.note?.contains("사용자의 말: 글자가 작아요\n\n") == true, "실패를 알고 끝내기로 해도 다른 기준이 남으면 다시 시킨다", small.note ?? "nil")
+        let fix = answered(one, ["그 시험도 고쳐 주세요"])
+        expect(fix.note?.contains("그 시험도 고쳐 주세요") == true && fix.note?.contains("사용자의 말이 요구하지 않으면 이 실패는 고치지 않는다.") == true, "원래 있던 실패는 사용자가 말하면 고친다", fix.note ?? "nil")
+        let missed = asked(.unmet)
+        expect(missed.open.isEmpty && missed.note?.contains("목표나 기준이 요구하지 않으면 이 실패는 고치지 않는다.") == true, "다른 기준을 다시 시킬 때 원래 있던 실패는 건드리지 말라고 한다", missed.note ?? "nil")
     }
 
     private func needs() {

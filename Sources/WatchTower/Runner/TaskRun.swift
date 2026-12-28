@@ -86,7 +86,10 @@ final class TaskRun {
         if state.phase == .queued {
             // Now, not when the user asked: other tasks may have run in between.
             if state.hasSnapshot { renewSnapshot() }
-            if !state.hasSnapshot { state.hasSnapshot = snapshot.take() }
+            if !state.hasSnapshot {
+                state.hasSnapshot = snapshot.take()
+                state.checkBefore = nil
+            }
         }
         while !state.phase.isTerminal, state.phase != .paused {
             if stopAsked() { return readMail() }
@@ -182,16 +185,17 @@ final class TaskRun {
             state = TaskFlow.paused(state, "채점할 복사본을 만들지 못했습니다. 디스크 공간을 확인해 주세요.")
             return
         }
-        let id = id, store = store
-        let check = spec.permission == .readOnly ? nil : spec.check.map { command in
-            CheckCommand.run(command, in: copy) { store.mail(id).contains { $0.message.kind == .stop } }
-        }
+        let check = spec.permission == .readOnly ? nil : spec.check.map { measure($0, in: copy) }
         if stopAsked() { return }
+        if let check, !checkBefore(check) { return }
+        let origin = check.flatMap { CheckCommand.origin(now: $0, before: state.checkBefore) }
+        let askedOnce = state.rounds.suffix(state.roundsUsed).contains { $0.checkOrigin == .different }
+        let checkGrade = check.map { CheckCommand.grade($0, before: state.checkBefore, origin: origin, askedOnce: askedOnce) }
         var failures: [GraderFailure] = []
         for client in spec.graders {
             switch askGrader(client, in: copy) {
             case let .success(grades):
-                let round = GradeRound(number: state.rounds.count + 1, by: client, at: .now, grades: grades, check: check)
+                let round = GradeRound(number: state.rounds.count + 1, by: client, at: .now, grades: grades, check: checkGrade, checkOrigin: origin)
                 state = TaskFlow.take(round, spec: spec, into: state)
                 return save()
             case let .failure(failure):
@@ -200,6 +204,33 @@ final class TaskRun {
             }
         }
         state = TaskFlow.paused(state, "채점하지 못했습니다. " + failures.map(\.message).joined(separator: " "), resumeAt: failures.compactMap(\.resumeAt).min())
+    }
+
+    private func measure(_ command: String, in copy: URL) -> CheckRun {
+        let id = id, store = store
+        return CheckCommand.measure(command, in: copy) { store.mail(id).contains { $0.message.kind == .stop } }
+    }
+
+    /// A check that failed is run once on the folder as it was before the task,
+    /// to tell what this task broke from what was broken. Kept also when it did
+    /// not end: twenty minutes more in every grading would tell nothing new.
+    /// false: stopped, or the state cannot be saved.
+    private func checkBefore(_ now: CheckRun) -> Bool {
+        guard let code = now.exitCode, code != 0, state.checkBefore == nil, state.hasSnapshot else { return true }
+        let copy = directory.appendingPathComponent("grade-before", isDirectory: true)
+        try? FileManager.default.removeItem(at: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        guard FolderSnapshot.clone(snapshot.before, to: copy) else { return true }
+        let line = state.now
+        state.now = "시작 전 상태에서도 확인 명령을 돌려 보는 중"
+        save()
+        let before = measure(now.command, in: copy)
+        if stopAsked() { return false }
+        // Broken off with the runner: says nothing about the folder.
+        if !BoundedProcess.isShuttingDown { state.checkBefore = before }
+        state.now = line
+        guard saved() else { pauseUnsaved(); return false }
+        return true
     }
 
     private struct GraderFailure: Error { let message: String; var isStop = false; var resumeAt: Date? }

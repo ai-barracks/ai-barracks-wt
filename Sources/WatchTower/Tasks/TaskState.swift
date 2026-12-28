@@ -47,6 +47,12 @@ struct Decision: Codable, Equatable, Sendable, Identifiable {
     static let finish = "여기서 끝내기"
     static let retry = "더 시키기"
     static let confirmed = "충족"
+    /// The check failed before the task too. It stays failed.
+    static let accept = "실패를 알고 끝내기"
+
+    var isAboutFailedCheck: Bool { kind == .confirm && options.contains(Self.accept) }
+    /// "충족" typed by hand means the same here: a check that failed never becomes met.
+    var acceptsFailedCheck: Bool { isAboutFailedCheck && (answer == Self.accept || answer == Self.confirmed) }
 }
 
 struct CommandOutcome: Codable, Equatable, Sendable {
@@ -62,8 +68,12 @@ struct GradeRound: Codable, Equatable, Sendable {
     let grades: [Grade]
     /// agent.yaml `check:` run by the app, when the barrack has one.
     var check: Grade?
+    /// Only of a failed check. nil also in rounds saved before 0.4.0.
+    var checkOrigin: CheckOrigin?
 
     var isMet: Bool { (grades + [check].compactMap { $0 }).allSatisfy { $0.verdict == .met } }
+    /// Every criterion is met; the check failed, and still does.
+    var failsOnlyCheck: Bool { grades.allSatisfy { $0.verdict == .met } && check.map { $0.verdict == .unmet || ($0.verdict == .cannotVerify && checkOrigin != nil) } == true }
     var unmet: [Grade] { (grades + [check].compactMap { $0 }).filter { $0.verdict == .unmet } }
     var unverified: [Grade] { (grades + [check].compactMap { $0 }).filter { $0.verdict == .cannotVerify } }
 }
@@ -91,6 +101,9 @@ struct TaskState: Codable, Equatable, Sendable {
     var gradeNext = false
     var allowed: [String] = []
     var hasSnapshot = false
+    /// The check on the folder as it was before the task: run once, and only
+    /// after it failed on the finished folder.
+    var checkBefore: CheckRun?
     /// Written to the agent when the task goes on.
     var note: String?
     var resumeAt: Date?

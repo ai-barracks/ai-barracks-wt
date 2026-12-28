@@ -32,7 +32,7 @@ struct DecisionCard: View {
     private var placeholder: String {
         switch decision.kind {
         case .command: "실행하지 않고 다른 말 전하기"
-        case .confirm: "아니라면 무엇이 다른지"
+        case .confirm: decision.isAboutFailedCheck ? "어떻게 할지 직접 말하기" : "아니라면 무엇이 다른지"
         case .unmet, .blocked: "어떻게 할지 직접 말하기"
         case .question: "직접 답하기"
         }

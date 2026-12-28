@@ -22,7 +22,7 @@ extension TaskState {
         case .waiting: "결정 필요"
         case .paused: "멈춤"
         case .stopped: "중지함"
-        case .done: rounds.last?.isMet == true ? "끝남" : "끝냄 (기준 미충족)"
+        case .done: rounds.last?.isMet == true ? "끝남" : rounds.last?.failsOnlyCheck == true ? "끝냄 (확인 명령 실패)" : "끝냄 (기준 미충족)"
         }
     }
 
