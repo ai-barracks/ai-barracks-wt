@@ -187,8 +187,8 @@ final class TaskRun {
             CheckCommand.run(command, in: copy) { store.mail(id).contains { $0.message.kind == .stop } }
         }
         if stopAsked() { return }
-        var problem = ""
-        for client in [spec.grader, spec.grader.other] {
+        var failures: [GraderFailure] = []
+        for client in spec.graders {
             switch askGrader(client, in: copy) {
             case let .success(grades):
                 let round = GradeRound(number: state.rounds.count + 1, by: client, at: .now, grades: grades, check: check)
@@ -196,13 +196,13 @@ final class TaskRun {
                 return save()
             case let .failure(failure):
                 if failure.isStop { return }
-                problem = failure.message
+                failures.append(failure)
             }
         }
-        state = TaskFlow.paused(state, "채점하지 못했습니다. \(problem)")
+        state = TaskFlow.paused(state, "채점하지 못했습니다. " + failures.map(\.message).joined(separator: " "), resumeAt: failures.compactMap(\.resumeAt).min())
     }
 
-    private struct GraderFailure: Error { let message: String; var isStop = false }
+    private struct GraderFailure: Error { let message: String; var isStop = false; var resumeAt: Date? }
 
     /// A grading that skips a criterion is asked again once.
     private func askGrader(_ client: Client, in copy: URL) -> Result<[Grade], GraderFailure> {
@@ -214,7 +214,8 @@ final class TaskRun {
                                        log: directory.appendingPathComponent("grade.jsonl"), replyFile: client == .codex ? setup.reply : nil)
             switch process.run(onEvent: { _ in }, stopped: stopCheck()) {
             case .stopped: return .failure(GraderFailure(message: "", isStop: true))
-            case let .limit(_, text), let .failed(text): return .failure(GraderFailure(message: "\(client.label): \(text)"))
+            case let .limit(resumeAt, text): return .failure(GraderFailure(message: "\(client.label): 사용 한도에 닿았습니다. \(text)", resumeAt: resumeAt))
+            case let .failed(text): return .failure(GraderFailure(message: "\(client.label): \(text)"))
             case let .reply(data):
                 if let grades = (try? JSONDecoder().decode(GradeReply.self, from: data))?.covering(spec.gradedCriteria) { return .success(grades) }
                 message = "\(client.label)의 채점에 빠진 기준이 있습니다."
