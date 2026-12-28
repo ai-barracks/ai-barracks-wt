@@ -32,7 +32,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
+        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -224,12 +224,37 @@ extension Checks {
         expect(state(stage).phase == .done && seen(stage, "work/n").hasPrefix("1"), "이어 하기를 누르면 일을 다시 하지 않고 채점부터 한다", "\(state(stage).phase) \(seen(stage, "work/n"))")
     }
 
+    /// Claude's word that a limit ends in so many seconds.
+    private static func limit(in seconds: Int) -> String {
+        #"echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":$(( $(date +%s) + \#(seconds) ))}}""#
+    }
+
+    /// The limit ends before the client that named its end has quit, or before the state is written.
+    private func limitEndsFirst() {
+        for (name, kind, script) in [("work", "work", Self.limit(in: 2) + "; sleep 3"), ("grade", "grade", Self.limit(in: 2) + "; sleep 3"), ("past", "grade", Self.limit(in: -60))] {
+            let stage = stage("limit-first-\(name)")
+            try? stage.store.create(spec(folder: stage.folder.path, grader: .claude))
+            if kind == "grade" { self.script(stage, "work", 1, reply()) }
+            write(script, stage.home.appendingPathComponent("fake/\(kind)/1.sh"))
+            drain(stage)
+            let now = state(stage)
+            expect(now.phase == .paused && (RunnerNeed.goesOnAt(now) != nil) == (name != "past"),
+                   name == "past" ? "받을 때 이미 지난 때는 믿지 않는다" : "클라이언트가 끝나기 전에 한도가 풀려도 앱이 이어 갈 수 있다 (\(name))",
+                   "\(now.phase) \(String(describing: now.resumeAt)) \(String(describing: now.updatedAt))")
+        }
+        // Clearing the grader's copy of a big folder takes a while.
+        let stage = stage("limit-first-save")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        try? stage.store.save(TaskFlow.paused(TaskState(), "", resumeAt: Date().addingTimeInterval(-1)), of: "t1")
+        expect(RunnerNeed.goesOnAt(state(stage)) != nil, "상태를 적는 사이에 한도가 풀려도 앱이 이어 갈 수 있다")
+    }
+
     /// The limit of the first grader ends while the second one is still trying.
     private func limitEndsMeanwhile() {
         let stage = stage("grade-limit-over")
         try? stage.store.create(spec(folder: stage.folder.path, client: .codex))
         script(stage, "work", 1, reply())
-        write("echo \"{\\\"type\\\":\\\"rate_limit_event\\\",\\\"rate_limit_info\\\":{\\\"status\\\":\\\"rejected\\\",\\\"resetsAt\\\":$(( $(date +%s) + 2 ))}}\"", stage.home.appendingPathComponent("fake/grade/1.sh"))
+        write(Self.limit(in: 2), stage.home.appendingPathComponent("fake/grade/1.sh"))
         write("sleep 3", stage.home.appendingPathComponent("fake/grade/2.sh"))
         drain(stage)
         let now = state(stage)

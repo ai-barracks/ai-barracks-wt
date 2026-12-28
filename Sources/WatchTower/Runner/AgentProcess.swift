@@ -75,7 +75,8 @@ final class AgentProcess {
         reply = event.reply ?? reply
         error = event.error ?? error
         isLimit = isLimit || event.isLimit
-        resumeAt = event.limitResetsAt ?? resumeAt
+        // An end already past when it is given says nothing.
+        if let end = event.limitResetsAt { resumeAt = end > .now ? end : nil }
         onEvent(event)
     }
 

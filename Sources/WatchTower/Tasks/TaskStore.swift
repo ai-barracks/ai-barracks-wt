@@ -51,7 +51,11 @@ struct TaskStore: Sendable {
 
     func save(_ state: TaskState, of id: String) throws {
         var state = state
-        state.updatedAt = .now
+        let now = Date()
+        state.updatedAt = now
+        // Still ahead when the client gave it (`AgentProcess`). A limit that ended
+        // since then is over, not unknown (`RunnerNeed.goesOnAt`).
+        if state.phase == .paused, let end = state.resumeAt { state.resumeAt = max(end, now.addingTimeInterval(1)) }
         try write(state, to: directory(id).appendingPathComponent("state.json"))
     }
 
