@@ -32,7 +32,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
+        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -81,6 +81,16 @@ extension Checks {
         var unknown = limited
         unknown.resumeAt = nil
         expect(isLeftAlone(unknown), "풀리는 때를 모르면 앱이 저절로 이어 가지 않는다")
+        // The app has read "paused"; the runner then saves the stop and takes the message away.
+        var due = limited
+        due.resumeAt = Date().addingTimeInterval(-120)
+        due.updatedAt = Date().addingTimeInterval(-240)
+        put(due, stage)
+        model.refresh()
+        put(TaskFlow.apply(TaskMessage(kind: .stop), to: due), stage)
+        model.runWhatIsNeeded()
+        expect(!stage.store.hasMail("t1") && self.state(stage).phase == .stopped, "그사이 중지한 일감을 앱이 되살리지 않는다")
+        stage.store.discard(stage.store.mail("t1").map(\.file))
         grade(stage, 3, [.met, .met])
         var over = limited
         let passed = limited.resumeAt.map { $0.timeIntervalSinceNow + 120 } ?? 0
@@ -212,6 +222,18 @@ extension Checks {
         try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
         drain(stage)
         expect(state(stage).phase == .done && seen(stage, "work/n").hasPrefix("1"), "이어 하기를 누르면 일을 다시 하지 않고 채점부터 한다", "\(state(stage).phase) \(seen(stage, "work/n"))")
+    }
+
+    /// The limit of the first grader ends while the second one is still trying.
+    private func limitEndsMeanwhile() {
+        let stage = stage("grade-limit-over")
+        try? stage.store.create(spec(folder: stage.folder.path, client: .codex))
+        script(stage, "work", 1, reply())
+        write("echo \"{\\\"type\\\":\\\"rate_limit_event\\\",\\\"rate_limit_info\\\":{\\\"status\\\":\\\"rejected\\\",\\\"resetsAt\\\":$(( $(date +%s) + 2 ))}}\"", stage.home.appendingPathComponent("fake/grade/1.sh"))
+        write("sleep 3", stage.home.appendingPathComponent("fake/grade/2.sh"))
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .paused && RunnerNeed.goesOnAt(now) != nil, "다른 쪽이 채점해 보는 사이에 한도가 풀려도 앱이 이어 갈 수 있다", "\(String(describing: now.resumeAt)) \(String(describing: now.updatedAt))")
     }
 
     private func neverTwice() {

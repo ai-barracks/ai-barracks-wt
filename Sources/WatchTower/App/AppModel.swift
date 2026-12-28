@@ -115,7 +115,11 @@ final class AppModel {
     func retry(_ task: TaskRecord) { launcher.nudge(task.spec.folder); stuck.remove(task.spec.folder) }
 
     func runWhatIsNeeded() {
-        for task in tasks where RunnerNeed.canGoOn(task.state, now: .now) && !store.hasMail(task.id) { resume(task) }
+        for task in tasks where RunnerNeed.canGoOn(task.state, now: .now) && !store.hasMail(task.id) {
+            // A stop may have been carried out since `refresh`. The runner takes a
+            // message away only after saving, so with none waiting the file is current.
+            if let now = store.load(task.id), RunnerNeed.canGoOn(now.state, now: .now) { resume(now) }
+        }
         let folders = RunnerNeed.folders(tasks) { store.hasMail($0) }
         launcher.start(for: folders)
         let now = Set(tasks.map(\.spec.folder).filter { folders.contains(realPath($0)) && launcher.isStuck($0) })

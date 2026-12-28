@@ -199,7 +199,9 @@ final class TaskRun {
                 failures.append(failure)
             }
         }
-        state = TaskFlow.paused(state, "채점하지 못했습니다. " + failures.map(\.message).joined(separator: " "), resumeAt: failures.compactMap(\.resumeAt).min())
+        // A limit that ended while the other grader was tried is over, not unknown (`RunnerNeed.goesOnAt`).
+        let resumeAt = failures.compactMap(\.resumeAt).min().map { max($0, Date().addingTimeInterval(5)) }
+        state = TaskFlow.paused(state, "채점하지 못했습니다. " + failures.map(\.message).joined(separator: " "), resumeAt: resumeAt)
     }
 
     private struct GraderFailure: Error { let message: String; var isStop = false; var resumeAt: Date? }
@@ -214,7 +216,9 @@ final class TaskRun {
                                        log: directory.appendingPathComponent("grade.jsonl"), replyFile: client == .codex ? setup.reply : nil)
             switch process.run(onEvent: { _ in }, stopped: stopCheck()) {
             case .stopped: return .failure(GraderFailure(message: "", isStop: true))
-            case let .limit(resumeAt, text): return .failure(GraderFailure(message: "\(client.label): 사용 한도에 닿았습니다. \(text)", resumeAt: resumeAt))
+            case let .limit(resumeAt, text):
+                // An end already past when it is given says nothing.
+                return .failure(GraderFailure(message: "\(client.label): 사용 한도에 닿았습니다. \(text)", resumeAt: resumeAt.flatMap { $0 > .now ? $0 : nil }))
             case let .failed(text): return .failure(GraderFailure(message: "\(client.label): \(text)"))
             case let .reply(data):
                 if let grades = (try? JSONDecoder().decode(GradeReply.self, from: data))?.covering(spec.gradedCriteria) { return .success(grades) }
