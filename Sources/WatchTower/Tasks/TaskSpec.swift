@@ -56,11 +56,16 @@ struct TaskSpec: Codable, Equatable, Sendable, Identifiable {
     let client: Client
     let permission: Permission
     let parallel: Bool
-    /// Who grades first; the other one steps in when it cannot run.
+    /// Who grades first (`graders`).
     let grader: Client
     /// agent.yaml `check:` as it was when the task was handed over.
     let check: String?
     let createdAt: Date
+
+    /// Who may see the finished folder, in order. The client that did the work has
+    /// seen it already, so it can step in for the other one. Never the other way
+    /// round: a task graded by its own client may have to stay with one company.
+    var graders: [Client] { grader == client ? [client] : [grader, client] }
 
     /// A graded task always has at least one criterion.
     var gradedCriteria: [Criterion] {

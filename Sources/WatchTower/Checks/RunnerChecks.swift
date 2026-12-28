@@ -32,7 +32,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
+        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -59,6 +59,43 @@ extension Checks {
         expect(Notifier.line(task.state, model.tasks[0].state) == "일감이 끝났습니다" && Notifier.line(TaskState(phase: .running), task.state) == "결정이 필요합니다", "결정과 끝남만 알린다")
         model.remove(model.tasks[0])
         expect(model.tasks.isEmpty && !FileManager.default.fileExists(atPath: stage.store.directory(task.id).path), "지운 일감은 복제본까지 사라진다")
+    }
+
+    /// Nobody presses anything: the app itself goes on once the limit is over.
+    /// The clock is not moved; the saved times are, by the same amount.
+    @MainActor
+    func limitEnds() async {
+        let stage = stage("limit-ends")
+        setenv("AIBWT_HOME", stage.store.root.path, 1)
+        defer { unsetenv("AIBWT_HOME"); unsetenv("AIBWT_FAKE") }
+        try? stage.store.create(spec(folder: stage.folder.path, client: .codex))
+        limitGrading(stage)
+        drain(stage)
+        let limited = state(stage), model = AppModel(store: stage.store)
+        func isLeftAlone(_ state: TaskState) -> Bool {
+            put(state, stage)
+            model.refresh(); model.runWhatIsNeeded()
+            return !stage.store.hasMail("t1") && self.state(stage).phase == .paused
+        }
+        expect(isLeftAlone(limited), "채점 한도가 풀리기 전에는 앱이 이어 가지 않는다")
+        var unknown = limited
+        unknown.resumeAt = nil
+        expect(isLeftAlone(unknown), "풀리는 때를 모르면 앱이 저절로 이어 가지 않는다")
+        grade(stage, 3, [.met, .met])
+        var over = limited
+        let passed = limited.resumeAt.map { $0.timeIntervalSinceNow + 120 } ?? 0
+        over.resumeAt = limited.resumeAt?.addingTimeInterval(-passed)
+        over.updatedAt = limited.updatedAt?.addingTimeInterval(-passed)
+        put(over, stage)
+        await wait(model) { $0.phase == .done }
+        let now = state(stage)
+        expect(now.phase == .done && seen(stage, "work/n").hasPrefix("1") && seen(stage, "grade/n").hasPrefix("3"), "한도가 풀리면 앱이 저절로, 일을 다시 하지 않고 채점부터 이어 간다",
+               "\(now.phase) \(now.now) work \(seen(stage, "work/n")) grade \(seen(stage, "grade/n"))")
+    }
+
+    /// The state with its own times: `save` would stamp it with now.
+    private func put(_ state: TaskState, _ stage: Stage) {
+        write(String(decoding: (try? JSONEncoder().encode(state)) ?? Data(), as: UTF8.self), stage.store.directory("t1").appendingPathComponent("state.json"))
     }
 
     @MainActor
@@ -142,6 +179,39 @@ extension Checks {
         drain(stage)
         let now = state(stage)
         expect(now.phase == .done && now.rounds.first?.by == .claude, "채점할 쪽을 쓸 수 없으면 같은 쪽의 새 실행이 채점한다", "\(now.phase) \(now.now)")
+    }
+
+    /// "한쪽에만 보여야 하면": the copy of the folder never reaches the other company.
+    private func staysOneSided() {
+        let stage = stage("one-side")
+        try? stage.store.create(spec(folder: stage.folder.path, grader: .claude))
+        script(stage, "work", 1, reply())
+        // The first grading fails; the other client would have an answer ready.
+        grade(stage, 2, [.met, .met])
+        drain(stage)
+        let now = state(stage)
+        expect(!seen(stage, "grade/args").contains("== codex"), "같은 쪽이 채점하는 일감은 채점하지 못해도 다른 쪽에 넘기지 않는다", "\(now.rounds.map(\.by))")
+        expect(now.phase == .paused && now.now.contains("채점하지 못했습니다"), "넘기는 대신 멈추고 알린다", "\(now.phase) \(now.now)")
+    }
+
+    /// The first grading meets a usage limit that ends in 2096; the other client fails too.
+    private func limitGrading(_ stage: Stage) {
+        script(stage, "work", 1, reply())
+        write("echo '{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4000000000}}'", stage.home.appendingPathComponent("fake/grade/1.sh"))
+    }
+
+    private func graderLimited() {
+        let stage = stage("grade-limit")
+        try? stage.store.create(spec(folder: stage.folder.path, client: .codex))
+        limitGrading(stage)
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .paused && RunnerNeed.goesOnAt(now) == Date(timeIntervalSince1970: 4_000_000_000), "채점 중 한도도 풀리는 때를 남긴다", "\(String(describing: now.resumeAt))")
+        expect(now.now.contains("Claude: 사용 한도") && now.now.contains("Codex:"), "채점하지 못한 두 쪽의 이유를 모두 알린다", now.now)
+        grade(stage, 3, [.met, .met])
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        expect(state(stage).phase == .done && seen(stage, "work/n").hasPrefix("1"), "이어 하기를 누르면 일을 다시 하지 않고 채점부터 한다", "\(state(stage).phase) \(seen(stage, "work/n"))")
     }
 
     private func neverTwice() {
