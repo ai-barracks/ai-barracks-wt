@@ -138,6 +138,12 @@ struct WordButton: ButtonStyle {
     }
 }
 
+/// The app's own first line, then what a command printed, letter by letter.
+func evidence(_ text: String) -> AttributedString {
+    guard let end = text.firstIndex(where: \.isNewline) else { return inline(text) }
+    return inline(String(text[..<end])) + AttributedString(String(text[end...]))
+}
+
 /// `code` and **bold** in one line of an agent's words.
 func inline(_ text: String) -> AttributedString {
     (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)

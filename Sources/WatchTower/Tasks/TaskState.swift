@@ -50,6 +50,8 @@ struct Decision: Codable, Equatable, Sendable, Identifiable {
     /// The check failed before the task too. It stays failed.
     static let accept = "실패를 알고 끝내기"
 
+    /// A command the user said no to, with or without other words.
+    var isDenied: Bool { kind == .command && answer != nil && answer != Self.approve }
     var isAboutFailedCheck: Bool { kind == .confirm && options.contains(Self.accept) }
     /// "충족" typed by hand means the same here: a check that failed never becomes met.
     var acceptsFailedCheck: Bool { isAboutFailedCheck && (answer == Self.accept || answer == Self.confirmed) }
@@ -101,8 +103,8 @@ struct TaskState: Codable, Equatable, Sendable {
     var gradeNext = false
     var allowed: [String] = []
     var hasSnapshot = false
-    /// The check on the folder as it was before the task: run once, and only
-    /// after it failed on the finished folder.
+    /// The check on the folder as it was before the task: run only after it
+    /// failed on the finished folder, and not again once it ran to its end.
     var checkBefore: CheckRun?
     /// Written to the agent when the task goes on.
     var note: String?

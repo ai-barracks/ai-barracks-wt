@@ -178,7 +178,7 @@ final class TaskRun {
         state.changes = snapshotChanges()
         state.now = "\(spec.grader.label)가 채점하는 중"
         guard saved() else { return pauseUnsaved() }
-        let copy = directory.appendingPathComponent("grade", isDirectory: true)
+        let copy = store.gradeCopy(id)
         try? FileManager.default.removeItem(at: copy)
         defer { try? FileManager.default.removeItem(at: copy) }
         guard FolderSnapshot.clone(folder, to: copy) || (try? FileManager.default.copyItem(at: folder, to: copy)) != nil else {
@@ -187,9 +187,11 @@ final class TaskRun {
         }
         let check = spec.permission == .readOnly ? nil : spec.check.map { measure($0, in: copy) }
         if stopAsked() { return }
+        // Sent back over a comparison with another copy does not count here.
+        let isFirstComparison = state.checkBefore == nil
         if let check, !checkBefore(check) { return }
         let origin = check.flatMap { CheckCommand.origin(now: $0, before: state.checkBefore) }
-        let askedOnce = state.rounds.suffix(state.roundsUsed).contains { $0.checkOrigin == .different }
+        let askedOnce = !isFirstComparison && state.rounds.suffix(state.roundsUsed).contains { $0.checkOrigin?.isPerhapsNew == true }
         let checkGrade = check.map { CheckCommand.grade($0, before: state.checkBefore, origin: origin, askedOnce: askedOnce) }
         var failures: [GraderFailure] = []
         for client in spec.graders {
@@ -208,16 +210,17 @@ final class TaskRun {
 
     private func measure(_ command: String, in copy: URL) -> CheckRun {
         let id = id, store = store
-        return CheckCommand.measure(command, in: copy) { store.mail(id).contains { $0.message.kind == .stop } }
+        return CheckCommand.measure(command, in: copy, keeping: [folder, snapshot.before]) { store.mail(id).contains { $0.message.kind == .stop } }
     }
 
-    /// A check that failed is run once on the folder as it was before the task,
-    /// to tell what this task broke from what was broken. Kept also when it did
-    /// not end: twenty minutes more in every grading would tell nothing new.
+    /// A check that failed is run on the folder as it was before the task too,
+    /// to tell what this task broke from what was broken. The result is kept,
+    /// also of one that took too long: twenty minutes more in every grading
+    /// would tell nothing new. One the user stopped is run again next time.
     /// false: stopped, or the state cannot be saved.
     private func checkBefore(_ now: CheckRun) -> Bool {
         guard let code = now.exitCode, code != 0, state.checkBefore == nil, state.hasSnapshot else { return true }
-        let copy = directory.appendingPathComponent("grade-before", isDirectory: true)
+        let copy = store.gradeBefore(id)
         try? FileManager.default.removeItem(at: copy)
         defer { try? FileManager.default.removeItem(at: copy) }
         guard FolderSnapshot.clone(snapshot.before, to: copy) else { return true }

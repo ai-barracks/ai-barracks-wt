@@ -14,7 +14,7 @@ struct DecisionCard: View {
             Text(isCommand ? "이 명령을 실행할까요? \(decision.title)" : decision.title)
                 .font(Tokens.Font.title).foregroundStyle(Tokens.textPrimary).fixedSize(horizontal: false, vertical: true)
             if !decision.detail.isEmpty {
-                Text(inline(decision.detail)).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(detail).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if let command = decision.command { commandBox(command) }
             choices
@@ -27,6 +27,11 @@ struct DecisionCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Tokens.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .accessibilityElement(children: .contain)
+    }
+
+    /// These two carry what the check printed.
+    private var detail: AttributedString {
+        decision.criterion == CheckCommand.id || decision.kind == .unmet ? evidence(decision.detail) : inline(decision.detail)
     }
 
     private var placeholder: String {

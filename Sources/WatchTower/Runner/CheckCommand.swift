@@ -17,20 +17,26 @@ struct CheckRun: Codable, Equatable, Sendable {
 
 /// A failed check beside the same check before the task.
 enum CheckOrigin: String, Codable, Sendable {
+    /// Broken before too, perhaps not the same way: sent back once, then asked.
+    var isPerhapsNew: Bool { self == .different || self == .incomparable }
+
     /// It passed before.
     case new
     /// It failed before, with the same output. Not proof of the same failure:
     /// a tool that stops at the first one prints the same with a second one added.
     case same
-    /// It failed before, but not the same way, or without a word to compare.
+    /// It failed before, but not the same way.
     case different
+    /// It failed before, and there is no output to compare: none, or too much to keep.
+    case incomparable
     /// It could not be run on the folder as it was.
     case unknown
 }
 
 /// The barrack's own check (agent.yaml `check:`), run by the app on the
 /// copy the grader sees. The agent may have changed the scripts it calls,
-/// so it gets no network and cannot write to the user's files.
+/// so it gets no network and cannot write to the user's files, nor to the
+/// barrack itself and the copy from before, wherever those are.
 enum CheckCommand {
     static let id = "check"
     static let timeout: TimeInterval = 1200
@@ -49,9 +55,10 @@ enum CheckCommand {
         return nil
     }
 
-    static func measure(_ command: String, in copy: URL, stopped: @escaping @Sendable () -> Bool) -> CheckRun {
-        let arguments = ["-p", profile(copy), "/bin/zsh", "-lc", UserShell.pathPrefix + command]
-        let options = BoundedProcess.Options(timeout: timeout, outputLimit: outputLimit, mergeStderr: true, tag: "check")
+    static func measure(_ command: String, in copy: URL, keeping kept: [URL], stopped: @escaping @Sendable () -> Bool) -> CheckRun {
+        let arguments = ["-p", profile(copy, keeping: kept), "/bin/zsh", "-lc", UserShell.pathPrefix + command]
+        var options = BoundedProcess.Options(timeout: timeout, outputLimit: outputLimit, mergeStderr: true, tag: "check")
+        options.keepsEnd = true
         let result = BoundedProcess.run(URL(fileURLWithPath: "/usr/bin/sandbox-exec"), arguments, cwd: copy,
                                         environment: AgentProcess.environment(), options: options, cancelled: stopped)
         switch result {
@@ -64,24 +71,29 @@ enum CheckCommand {
     static func measured(_ command: String, status: Int32, output: Data, in copy: URL) -> CheckRun {
         let text = String(decoding: output, as: UTF8.self)
         // Tools that sandbox themselves (SwiftPM) cannot run inside one.
-        if status != 0, text.contains("sandbox_apply") {
+        if status != 0, text.range(of: sandboxError, options: .regularExpression) != nil {
             return CheckRun(command: command, exitCode: nil, tail: "`\(command)`는 격리된 곳에서 실행할 수 없는 명령입니다.", digest: nil)
         }
         return CheckRun(command: command, exitCode: status, tail: ActionRunner.tail(text, limit: 1500), digest: output.count < outputLimit ? digest(text, in: copy) : nil)
     }
 
+    /// A line of its own, as `sandbox-exec` prints it (SwiftPM 6.3, measured
+    /// 2026-12-29). A test about sandboxes may print the words too.
+    private static let sandboxError = #"(?m)^[ \t]*(sandbox-exec: )?sandbox_apply: .*not permitted\s*$"#
+
     /// "0.12s", "35 ms", "1m 2s", with the brackets some tools put around it
-    /// (and leave out when a test is fast).
-    private static let timeTaken = #"\s?[(\[]?\b(\d+m\s?)?\d+(\.\d+)?\s?(ms|µs|μs|us|ns|s|secs?|seconds?)\b[)\]]?"#
+    /// (and leave out when a test is fast). Only as a word: "timeout[5s]" is a
+    /// test's own name.
+    private static let timeTaken = #"(?m)(^|[ \t])[(\[]?(\d+m[ \t]?)?\d+(\.\d+)?[ \t]?(ms|µs|μs|us|ns|s|secs?|seconds?)(?=[\s,.;:)\]]|$)[)\]]?"#
 
     /// The output without what differs from run to run: colours, the place of
-    /// the copy, times taken, and the order of the lines. Other numbers stay:
-    /// "3 failed" and "4 failed" are not the same.
+    /// the copy and times taken. Other numbers stay ("3 failed" is not "4
+    /// failed"), and so does the order: the same lines may name another test.
     static func digest(_ output: String, in copy: URL) -> String? {
         let places = Set([realPath(copy.path), copy.path]).sorted { $0.count > $1.count }
         let text = places.reduce(ActionRunner.plain(output)) { $0.replacingOccurrences(of: $1, with: ".") }
             .replacingOccurrences(of: timeTaken, with: "", options: .regularExpression)
-        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.sorted()
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard !lines.isEmpty else { return nil }
         return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -91,7 +103,11 @@ enum CheckCommand {
         guard let code = now.exitCode, code != 0 else { return nil }
         guard let before, let old = before.exitCode else { return .unknown }
         guard old != 0 else { return .new }
-        return old == code && now.digest != nil && now.digest == before.digest ? .same : .different
+        if now.tail.isEmpty && before.tail.isEmpty { return .incomparable }
+        // One of them silent, or another code: not the same, whatever they say.
+        guard old == code, !now.tail.isEmpty, !before.tail.isEmpty else { return .different }
+        guard let digest = now.digest, let other = before.digest else { return .incomparable }
+        return digest == other ? .same : .different
     }
 
     /// `askedOnce`: the agent was already sent back once over a failure that
@@ -107,15 +123,38 @@ enum CheckCommand {
         case .different:
             let words = "시작 전에도 실패했지만 내용이 다릅니다. 새로 생긴 실패가 섞였을 수 있습니다.\n지금:\n\(now.shown)\n시작 전:\n\(before?.shown ?? "")"
             return Grade(id: id, verdict: askedOnce ? .cannotVerify : .unmet, evidence: failed + words)
+        case .incomparable:
+            let words = "시작 전에도 실패했습니다. \(incomparable(before)) 같은 실패인지 알 수 없습니다." + (now.tail.isEmpty ? "" : "\n지금:\n\(now.tail)\n시작 전:\n\(before?.shown ?? "")")
+            return Grade(id: id, verdict: askedOnce ? .cannotVerify : .unmet, evidence: failed + words)
         case .unknown, nil: return Grade(id: id, verdict: .unmet, evidence: failed + "시작 전 상태에서 돌려 보지 못해 비교할 수 없습니다.\n" + now.tail)
         }
     }
 
-    private static func profile(_ copy: URL) -> String {
+    /// Why it cannot be told, for the user and the grader. Of outputs too long
+    /// to keep, the ends are there to read.
+    static func incomparable(_ before: CheckRun?) -> String { before?.tail.isEmpty == false ? "출력을 다 견줄 수 없어" : "비교할 출력이 없어" }
+
+    /// What `grade` wrote about a failed check: the app's own lines, and the
+    /// output after them. Rounds saved before 0.4.0 have one line of the app's.
+    static func parts(of evidence: String, origin: CheckOrigin?) -> (own: String, output: String) {
+        let lines = evidence.components(separatedBy: .newlines), own = origin == nil ? 1 : 2
+        return (lines.prefix(own).joined(separator: "\n"), lines.dropFirst(own).joined(separator: "\n"))
+    }
+
+    /// The last rule that fits decides: `kept` stays closed also where writing is
+    /// allowed (a barrack on another disk or in /private/tmp).
+    private static func profile(_ copy: URL, keeping kept: [URL]) -> String {
         let home = NSHomeDirectory()
         let writable = [realPath(copy.path), home + "/Library/Caches", home + "/.cache", "/private/tmp", "/private/var/folders"]
         return "(version 1)(allow default)(deny network-outbound (remote ip))(allow network-outbound (remote ip \"localhost:*\"))"
             + "(deny file-write* (subpath \(quote(home))))(allow file-write* \(writable.map { "(subpath \(quote($0)))" }.joined()))"
+            + kept.map { closed(realPath($0.path)) }.joined()
+    }
+
+    /// The folder, and the names of those above it: renaming one would move it away.
+    private static func closed(_ path: String) -> String {
+        let above = sequence(first: (path as NSString).deletingLastPathComponent) { $0 == "/" ? nil : ($0 as NSString).deletingLastPathComponent }
+        return "(deny file-write* (subpath \(quote(path)))\(above.map { "(literal \(quote($0)))" }.joined()))"
     }
 
     private static func quote(_ path: String) -> String {

@@ -26,7 +26,7 @@ enum TaskFlow {
             state.isUnreadable = nil
             // Answers given stay given, and a command that began may have done
             // its work: the agent hears both when the task goes on.
-            let kept = state.decisions.filter { $0.startedAt != nil || ($0.kind == .question && $0.answer != nil) }
+            let kept = state.decisions.filter { $0.startedAt != nil || ($0.kind == .question && $0.answer != nil) || $0.isDenied }
             if !kept.isEmpty { state.note = Prompts.answers(kept) }
             state.answered += kept
             state.decisions = []
@@ -137,7 +137,7 @@ enum TaskFlow {
         }
         let names = Dictionary(uniqueKeysWithValues: spec.gradedCriteria.map { ($0.id, $0.text) })
         state.decisions = round.unverified.map { grade in
-            let failed = grade.id == CheckCommand.id ? failedCheck(round.checkOrigin) : nil
+            let failed = grade.id == CheckCommand.id ? failedCheck(round.checkOrigin, before: state.checkBefore) : nil
             return Decision(id: newID(), kind: .confirm, title: failed ?? "직접 확인해 주세요: \(names[grade.id] ?? "확인 명령")", detail: grade.evidence,
                             options: [failed == nil ? Decision.confirmed : Decision.accept], criterion: grade.id)
         }
@@ -145,10 +145,11 @@ enum TaskFlow {
     }
 
     /// What to ask about a check that failed before the task too.
-    private static func failedCheck(_ origin: CheckOrigin?) -> String? {
+    private static func failedCheck(_ origin: CheckOrigin?, before: CheckRun?) -> String? {
         switch origin {
         case .same: "확인 명령이 시작 전부터 실패합니다. 이대로 끝낼까요?"
         case .different: "확인 명령이 시작 전과 다르게 실패합니다. 이대로 끝낼까요?"
+        case .incomparable: "확인 명령이 시작 전에도 실패했습니다. \(CheckCommand.incomparable(before)) 같은 실패인지 알 수 없습니다. 이대로 끝낼까요?"
         case .new, .unknown, nil: nil
         }
     }
