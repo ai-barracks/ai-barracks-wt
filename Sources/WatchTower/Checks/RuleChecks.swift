@@ -390,6 +390,12 @@ extension Checks {
         let answered = TaskFlow.settle(spec(), zip(asked.open, [Decision.confirmed, "글자가 작아요"]).reduce(asked) { TaskFlow.apply(TaskMessage(kind: .answer, decision: $1.0.id, text: $1.1), to: $0) })
         let after = TaskFlow.take(GradeRound(number: 2, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .unmet, evidence: "근거"), Grade(id: "c2", verdict: .met, evidence: "")]), spec: spec(), into: answered)
         expect(after.note?.contains("c1 하나: \(said). 근거") == true, "사용자가 충족으로 확인한 기준도 충족이던 것이다", after.note ?? "nil")
+        let spent = [[Verdict.met, .unmet], [.met, .unmet], [.unmet, .unmet]].enumerated().reduce(running) { state, round in
+            let grades = round.element.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거") }
+            return TaskFlow.take(GradeRound(number: round.offset + 1, by: .codex, at: .now, grades: grades), spec: spec(), into: state)
+        }
+        let more = spent.open.first.map { TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: $0.id, text: Decision.retry), to: spent)) }
+        expect(more?.note?.contains("c1 하나: \(said). 근거") == true && more?.note?.contains("c2 둘: 미충족. 근거") == true, "세 번 채점한 뒤 더 시킬 때도 알린다", more?.note ?? "nil")
     }
 
     /// The check failed before the task too, and the user answers.
