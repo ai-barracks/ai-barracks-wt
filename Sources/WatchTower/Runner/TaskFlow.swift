@@ -81,7 +81,7 @@ enum TaskFlow {
             return finished(state, "기준은 모두 충족했습니다. 확인 명령은 실패한 채로 끝냈습니다.")
         }
         let words = decided.filter { !$0.acceptsFailedCheck }.compactMap(\.answer).filter { ![Decision.confirmed, Decision.retry].contains($0) }
-        state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"))
+        state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"), slipped: state.slipped)
         return state
     }
 
@@ -128,7 +128,7 @@ enum TaskFlow {
         if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
         guard round.unmet.isEmpty else {
             if state.roundsUsed < maxRounds {
-                state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil)
+                state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil, slipped: state.slipped)
                 return state
             }
             state.decisions = [Decision(id: newID(), kind: .unmet, title: "\(state.roundsUsed)번 채점했지만 기준 \(round.unmet.count)개를 채우지 못했습니다. 더 시킬까요?",

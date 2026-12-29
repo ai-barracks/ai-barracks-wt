@@ -176,6 +176,7 @@ extension Checks {
         let now = state(stage)
         expect(now.phase == .done && now.rounds.map(\.isMet) == [false, false, true], "확인 명령과 기준을 모두 채울 때까지 다시 시킨다", "\(now.phase) \(now.rounds.map(\.isMet)) \(now.now)")
         expect(seen(stage, "work/prompt-2").contains("종료 코드 1") && seen(stage, "work/prompt-3").contains("근거2"), "왜 못 채웠는지 에이전트가 받는다")
+        expect(seen(stage, "work/prompt-3").contains("c2 둘: 미충족(직전 회차에는 충족). 근거2") && !seen(stage, "work/prompt-2").contains("직전 회차"), "직전 회차에는 충족이던 기준인지도 받는다", seen(stage, "work/prompt-3"))
         expect(seen(stage, "grade/n").hasPrefix("4"), "빠진 기준이 있는 채점은 다시 시킨다", seen(stage, "grade/n"))
         expect(seen(stage, "grade/args").contains("== claude"), "Codex가 한 일은 Claude가 채점한다")
         let toml = "[mcp_servers.mail]\ncommand = \"x\"\n[mcp_servers.mail.env]\nA = \"1\"\n[mcp_servers.\"my.tool\"]\n# [mcp_servers.off]\n[features]\n"

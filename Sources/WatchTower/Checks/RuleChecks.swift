@@ -361,7 +361,35 @@ extension Checks {
         expect(seen.phase == .done && seen.rounds.last?.isMet == true, "사용자가 확인하면 끝난다")
         let wrong = TaskFlow.settle(spec(), TaskFlow.apply(TaskMessage(kind: .answer, decision: unsure.open[0].id, text: "글자가 작아요"), to: unsure))
         expect(wrong.phase != .done && wrong.note?.contains("글자가 작아요") == true, "사용자가 아니라고 하면 그 말로 다시 시킨다")
-        checkFailedBefore(running)
+        checkFailedBefore(running); slips(running)
+    }
+
+    /// Met in the grading before, unmet now: the agent is told, as a fact.
+    private func slips(_ running: TaskState) {
+        let said = "미충족(직전 회차에는 충족)"
+        func note(_ rounds: [(Client, [Verdict], Verdict?)], renewedAfter: Int? = 0) -> String {
+            var state = running
+            for (index, round) in rounds.enumerated() {
+                if index == renewedAfter { state.roundsBeforeSnapshot = index }
+                let grades = round.1.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거") }
+                state = TaskFlow.take(GradeRound(number: index + 1, by: round.0, at: .now, grades: grades, check: round.2.map { Grade(id: CheckCommand.id, verdict: $0, evidence: "코드") }), spec: spec(), into: state)
+            }
+            return state.note ?? "nil"
+        }
+        let broke = note([(.codex, [.met, .unmet], nil), (.codex, [.unmet, .unmet], nil)])
+        expect(broke.contains("c1 하나: \(said). 근거") && broke.contains("c2 둘: 미충족. 근거") && broke.contains("판정이 달라진 것"), "직전 회차에 충족이던 기준이 미충족이면 그렇다고 알린다", broke)
+        let first = note([(.codex, [.met, .unmet], nil)]), still = note([(.codex, [.met, .unmet], nil), (.codex, [.met, .unmet], nil)])
+        expect(!first.contains("직전 회차") && !still.contains("직전 회차"), "첫 채점과 계속 미충족인 기준에는 붙이지 않는다", still)
+        let unsure = note([(.codex, [.cannotVerify, .unmet], nil), (.codex, [.unmet, .cannotVerify], nil)])
+        expect(!unsure.contains("직전 회차"), "확인하지 못한 것은 충족이던 것으로 치지 않는다", unsure)
+        let other = note([(.codex, [.met, .unmet], .met), (.claude, [.unmet, .met], .unmet)])
+        expect(other.contains("c1 하나: 미충족. 근거") && other.contains("확인 명령: \(said). "), "채점자가 바뀌면 확인 명령만 견준다", other)
+        let renewed = note([(.codex, [.met, .unmet], .met), (.codex, [.unmet, .met], .unmet)], renewedAfter: 1)
+        expect(!renewed.contains("직전 회차"), "시작 전 복제를 새로 떴으면 그 앞 회차와 견주지 않는다", renewed)
+        let asked = TaskFlow.take(GradeRound(number: 1, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .cannotVerify, evidence: ""), Grade(id: "c2", verdict: .cannotVerify, evidence: "")]), spec: spec(), into: running)
+        let answered = TaskFlow.settle(spec(), zip(asked.open, [Decision.confirmed, "글자가 작아요"]).reduce(asked) { TaskFlow.apply(TaskMessage(kind: .answer, decision: $1.0.id, text: $1.1), to: $0) })
+        let after = TaskFlow.take(GradeRound(number: 2, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .unmet, evidence: "근거"), Grade(id: "c2", verdict: .met, evidence: "")]), spec: spec(), into: answered)
+        expect(after.note?.contains("c1 하나: \(said). 근거") == true, "사용자가 충족으로 확인한 기준도 충족이던 것이다", after.note ?? "nil")
     }
 
     /// The check failed before the task too, and the user answers.

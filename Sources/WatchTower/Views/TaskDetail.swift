@@ -130,6 +130,7 @@ struct TaskDetail: View {
                 Text(grade?.verdict.label ?? "채점 전").font(.system(size: 12, weight: .semibold)).foregroundStyle(color(grade?.verdict)).frame(width: 66, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)
+                    if let grade, state.slipped.contains(grade.id) { Text("직전 회차에는 충족이었습니다.").font(.system(size: 12)).foregroundStyle(Tokens.orange) }
                     if let grade, !grade.evidence.isEmpty { Text(grade.id == CheckCommand.id ? evidence(grade.evidence) : inline(grade.evidence)).font(.system(size: 12)).foregroundStyle(Tokens.textSecondary) }
                 }
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

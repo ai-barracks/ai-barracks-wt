@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update|check|accepted] [--light]`:
+/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update|check|accepted|slipped] [--light]`:
 /// draws a screen with made-up content, off screen. For looking at the
 /// design and for the README; nothing is read or started.
 @MainActor
@@ -10,7 +10,7 @@ enum Snapshot {
         guard let out = value("--snapshot", in: arguments) else { return 2 }
         let view = value("--view", in: arguments) ?? "task"
         let place: Place = view == "decisions" ? .decisions : .barrack(Demo.barracks[0].path)
-        let checks = ["check": Demo.brokenCheck(accepted: false), "accepted": Demo.brokenCheck(accepted: true)]
+        let checks = ["check": Demo.brokenCheck(accepted: false), "accepted": Demo.brokenCheck(accepted: true), "slipped": Demo.slipped]
         let model = AppModel(barracks: Demo.barracks, tasks: checks[view].map { [$0] } ?? Demo.tasks, place: place,
                              selected: checks[view]?.id ?? (view == "done" ? "4" : "1"), updater: Demo.updater(offers: view == "update"))
         let light = arguments.contains("--light")
@@ -67,6 +67,22 @@ private enum Demo {
         guard accepted else { return TaskRecord(spec: spec, state: state) }
         state = TaskFlow.apply(TaskMessage(kind: .answer, decision: state.open.first?.id, text: Decision.accept), to: state)
         return TaskRecord(spec: spec, state: TaskFlow.settle(spec, state))
+    }
+
+    /// Met in the first grading, unmet in the second.
+    static var slipped: TaskRecord {
+        let spec = spec("6", "shop-api", "주문 목록을 최근 순서로 보여 준다", .claude, "최근 주문이 맨 위에 나온다\n주문 5만 건에서 2초 안에 열린다")
+        let rounds = [("주문 세 건을 넣어 보니 최근 것부터 나옵니다.", Verdict.met, "5만 건에서 6.1초 걸렸습니다.", Verdict.unmet),
+                      ("캐시를 넣은 뒤 새 주문이 목록에 바로 나오지 않습니다.", .unmet, "5만 건에서 0.8초 걸렸습니다.", .met)]
+        var state = TaskState(phase: .grading, summary: "목록을 캐시에서 읽게 바꿨습니다.")
+        for (index, round) in rounds.enumerated() {
+            let grades = [Grade(id: "c1", verdict: round.1, evidence: round.0), Grade(id: "c2", verdict: round.3, evidence: round.2)]
+            let check = Grade(id: CheckCommand.id, verdict: .met, evidence: "`npm test` 종료 코드 0")
+            state = TaskFlow.take(GradeRound(number: index + 1, by: .codex, at: .now, grades: grades, check: check), spec: spec, into: state)
+        }
+        (state.phase, state.now) = (.running, "고치는 중: src/orders/cache.ts")
+        state.startedAt = Date().addingTimeInterval(-14 * 60)
+        return TaskRecord(spec: spec, state: state)
     }
 
     static var tasks: [TaskRecord] {
