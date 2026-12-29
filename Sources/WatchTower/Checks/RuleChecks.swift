@@ -95,9 +95,10 @@ extension Checks {
     }
 
     private func checkLines() {
+        func shown(_ text: String) -> String { text.replacingOccurrences(of: "\0", with: "<NUL>") }
         let read = ["check: 'sh ''scripts/verify all.sh'''": "sh 'scripts/verify all.sh'", "check: 'echo ''a''; exit 1' # 시험": "echo 'a'; exit 1",
                     #"check: "sh \"scripts/verify all.sh\"""#: #"sh "scripts/verify all.sh""#, #"check: "grep -q 'a\\.b' x"  # 시험"#: #"grep -q 'a\.b' x"#,
-                    "check: a#b \n\n# 다음\nname: x": "a#b", "check: npm test\n  # 시험\nname: x": "npm test"]
+                    "check: a#b \n\n# 다음\nname: x": "a#b", "check: check:ci": "check:ci", #"check: "printf 'a\r\n'""#: "printf 'a\r\n'", "check: npm test\n  # 시험\nname: x": "npm test"]
         for (line, command) in read.sorted(by: { $0.key < $1.key }) {
             let got = CheckCommand.value(inYAML: line)
             expect(got == command, "agent.yaml의 확인 명령을 따옴표까지 읽는다: \(line)", got ?? "nil")
@@ -105,10 +106,15 @@ extension Checks {
         for line in ["check: # 나중에", "check: '' # 없음", "check: ' '"] {
             expect(CheckCommand.value(inYAML: line) == nil, "주석이나 빈 값은 확인 명령이 아니다: \(line)", CheckCommand.value(inYAML: line) ?? "nil")
         }
-        for text in ["check: 'sh a.sh' b", "check: \"sh a.sh\"#b", "check: 'sh a.sh", "check: \"sh a.sh\\\"", #"check: "grep 'a\.b' x""#, "check: |\n  sh a.sh", "check: >-", "check: sh\n  a.sh", "check:\n  sh a.sh"] {
+        for text in ["check: 'sh a.sh' b", "check: \"sh a.sh\"#b", "check: 'sh a.sh", "check: \"sh a.sh\\\"", #"check: "grep 'a\.b' x""#, "check: |\n  sh a.sh", "check: >-", "check: sh\n  a.sh", "check:\n  sh a.sh", "check: 'exit 0\0; exit 1'", "check: exit 0\0; exit 1"] {
             let got = CheckCommand.value(inYAML: text + "\nname: x")
             let run = got.map { CheckCommand.measure($0, in: folder("check-line"), keeping: []) { false } }
-            expect(got == text.components(separatedBy: "\n")[0] && run?.exitCode == nil && run?.tail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 없는 것도 통과도 아니다: \(text)", "\(got ?? "nil") \(String(describing: run?.exitCode)) \(run?.tail ?? "")")
+            expect(got.map(CheckCommand.isUnread) == true && run?.exitCode == nil && run?.tail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 없는 것도 통과도 아니다: \(shown(text))", "\(got ?? "nil") \(String(describing: run?.exitCode)) \(run?.tail ?? "")")
+        }
+        // Also one that a task from before the update has.
+        for (command, code) in [("check:ci", Int32(127)), ("exit 0\0; exit 1", nil)] {
+            let run = CheckCommand.measure(command, in: folder("check-line"), keeping: []) { false }
+            expect(run.exitCode == code, "저장된 확인 명령은 그대로 돌리고, 잘릴 것이면 돌리지 않는다: \(shown(command))", "\(String(describing: run.exitCode)) \(run.tail)")
         }
     }
 

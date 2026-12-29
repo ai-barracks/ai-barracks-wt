@@ -536,7 +536,8 @@ extension Checks {
         script(stage, "work", 1, reply()); script(stage, "work", 2, reply()); grade(stage, 1, [.met, .met])
         let seen = Seen()
         DispatchQueue.global().async {
-            for _ in 0..<100 where !seen.line.hasPrefix("시작 전") {
+            // Not before the check has begun: the release build is fast.
+            for _ in 0..<100 where !seen.line.hasPrefix("시작 전") || (try? Data(contentsOf: ran))?.isEmpty != false {
                 usleep(200_000)
                 seen.line = store.load("t1")?.state.now ?? ""
             }

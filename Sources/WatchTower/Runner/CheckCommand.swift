@@ -49,16 +49,20 @@ enum CheckCommand {
         guard let index = lines.firstIndex(where: { $0.hasPrefix("check:") }) else { return nil }
         let next = lines[(index + 1)...].first { $0.range(of: #"^\s*(#|$)"#, options: .regularExpression) == nil }
         let goesOnBelow = next?.first?.isWhitespace == true
-        guard !goesOnBelow, let value = scalar(String(lines[index].dropFirst("check:".count))) else { return lines[index].trimmingCharacters(in: .whitespaces) }
+        guard !goesOnBelow, let value = scalar(String(lines[index].dropFirst("check:".count))) else { return unread + lines[index].dropFirst("check:".count).trimmingCharacters(in: .whitespaces) }
         return value.trimmingCharacters(in: .whitespaces).isEmpty || value == "null" || value == "~" ? nil : value
     }
 
-    static func isUnread(_ check: String) -> Bool { check.hasPrefix("check:") }
+    /// No command read from YAML starts like this: there it would be a key.
+    private static let unread = "check: "
+    static func isUnread(_ check: String) -> Bool { check.hasPrefix(unread) }
 
-    private static let escapes: [Character: Character] = ["\"": "\"", "\\": "\\", "/": "/", "n": "\n", "t": "\t"]
+    private static let escapes: [Character: Character] = ["\"": "\"", "\\": "\\", "/": "/", "n": "\n", "r": "\r", "t": "\t"]
 
     /// One YAML value on one line, without its comment. nil: not one this can read.
     private static func scalar(_ text: String) -> String? {
+        // The shell would get only what is before a NUL.
+        guard !text.contains("\0") else { return nil }
         let value = text.trimmingCharacters(in: .whitespaces)
         guard let quote = value.first, quote == "\"" || quote == "'" else {
             if value.hasPrefix("|") || value.hasPrefix(">") { return nil }
@@ -81,7 +85,7 @@ enum CheckCommand {
     }
 
     static func measure(_ command: String, in copy: URL, keeping kept: [URL], stopped: @escaping @Sendable () -> Bool) -> CheckRun {
-        guard !isUnread(command) else { return CheckRun(command: command, exitCode: nil, tail: "agent.yaml의 확인 명령을 읽지 못했습니다: `\(command)`", digest: nil) }
+        guard !isUnread(command), !command.contains("\0") else { return CheckRun(command: command, exitCode: nil, tail: "agent.yaml의 확인 명령을 읽지 못했습니다: `\(command)`", digest: nil) }
         let arguments = ["-p", profile(copy, keeping: kept), "/bin/zsh", "-lc", UserShell.pathPrefix + command]
         var options = BoundedProcess.Options(timeout: timeout, outputLimit: outputLimit, mergeStderr: true, tag: "check")
         options.keepsEnd = true
