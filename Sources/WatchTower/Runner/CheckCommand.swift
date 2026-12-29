@@ -53,9 +53,10 @@ enum CheckCommand {
         return value.trimmingCharacters(in: .whitespaces).isEmpty || value == "null" || value == "~" ? nil : value
     }
 
-    /// No command read from YAML starts like this: there it would be a key.
+    /// A plain command cannot start like this: YAML would take it for a key.
+    /// Compared by bytes: an accent after the space would make one letter of both.
     private static let unread = "check: "
-    static func isUnread(_ check: String) -> Bool { check.hasPrefix(unread) }
+    static func isUnread(_ check: String) -> Bool { check.utf8.starts(with: unread.utf8) }
 
     private static let escapes: [Character: Character] = ["\"": "\"", "\\": "\\", "/": "/", "n": "\n", "r": "\r", "t": "\t"]
 

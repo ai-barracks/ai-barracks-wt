@@ -106,7 +106,7 @@ extension Checks {
         for line in ["check: # 나중에", "check: '' # 없음", "check: ' '"] {
             expect(CheckCommand.value(inYAML: line) == nil, "주석이나 빈 값은 확인 명령이 아니다: \(line)", CheckCommand.value(inYAML: line) ?? "nil")
         }
-        for text in ["check: 'sh a.sh' b", "check: \"sh a.sh\"#b", "check: 'sh a.sh", "check: \"sh a.sh\\\"", #"check: "grep 'a\.b' x""#, "check: |\n  sh a.sh", "check: >-", "check: sh\n  a.sh", "check:\n  sh a.sh", "check: 'exit 0\0; exit 1'", "check: exit 0\0; exit 1"] {
+        for text in ["check: 'sh a.sh' b", "check: \"sh a.sh\"#b", "check: 'sh a.sh", "check: \"sh a.sh\\\"", #"check: "grep 'a\.b' x""#, "check: |\n  sh a.sh", "check: >-", "check: sh\n  a.sh", "check:\n  sh a.sh", "check: 'exit 0\0; exit 1'", "check: exit 0\0; exit 1", "check:\t\u{301} || true\n  ; false"] {
             let got = CheckCommand.value(inYAML: text + "\nname: x")
             let run = got.map { CheckCommand.measure($0, in: folder("check-line"), keeping: []) { false } }
             expect(got.map(CheckCommand.isUnread) == true && run?.exitCode == nil && run?.tail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 없는 것도 통과도 아니다: \(shown(text))", "\(got ?? "nil") \(String(describing: run?.exitCode)) \(run?.tail ?? "")")
