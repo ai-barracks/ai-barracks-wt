@@ -39,6 +39,9 @@ struct TaskStore: Sendable {
     func snapshot(_ id: String) -> URL { directory(id).appendingPathComponent("before", isDirectory: true) }
     /// The folder just before an undo.
     func undone(_ id: String) -> URL { directory(id).appendingPathComponent("after", isDirectory: true) }
+    /// Where the check and the grader run: gone again after each grading.
+    func gradeCopy(_ id: String) -> URL { directory(id).appendingPathComponent("grade", isDirectory: true) }
+    func gradeBefore(_ id: String) -> URL { directory(id).appendingPathComponent("grade-before", isDirectory: true) }
     func log(_ id: String) -> URL { directory(id).appendingPathComponent("log.jsonl") }
     private func inbox(_ id: String) -> URL { directory(id).appendingPathComponent("inbox", isDirectory: true) }
 

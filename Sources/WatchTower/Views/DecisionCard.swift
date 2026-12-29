@@ -14,7 +14,7 @@ struct DecisionCard: View {
             Text(isCommand ? "이 명령을 실행할까요? \(decision.title)" : decision.title)
                 .font(Tokens.Font.title).foregroundStyle(Tokens.textPrimary).fixedSize(horizontal: false, vertical: true)
             if !decision.detail.isEmpty {
-                Text(inline(decision.detail)).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(detail).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if let command = decision.command { commandBox(command) }
             choices
@@ -29,10 +29,15 @@ struct DecisionCard: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// These two carry what the check printed.
+    private var detail: AttributedString {
+        decision.criterion == CheckCommand.id || decision.kind == .unmet ? evidence(decision.detail) : inline(decision.detail)
+    }
+
     private var placeholder: String {
         switch decision.kind {
         case .command: "실행하지 않고 다른 말 전하기"
-        case .confirm: "아니라면 무엇이 다른지"
+        case .confirm: decision.isAboutFailedCheck ? "어떻게 할지 직접 말하기" : "아니라면 무엇이 다른지"
         case .unmet, .blocked: "어떻게 할지 직접 말하기"
         case .question: "직접 답하기"
         }

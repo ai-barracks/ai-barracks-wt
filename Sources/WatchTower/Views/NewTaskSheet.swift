@@ -59,7 +59,7 @@ struct NewTaskSheet: View {
     private var gradingHint: String {
         let who = grader == choices.client ? "일한 대화와 다른 새 \(grader.label)가" : "일하지 않은 \(grader.label)가"
         let check = choices.permission == .readOnly ? nil : barrack.check
-        return "\(who) 이 기준으로 채점하고, 못 채우면 다시 시킵니다(최대 \(TaskFlow.maxRounds)회). 비워 두면 목표를 이루었는지만 봅니다." + (check.map { " \($0)도 함께 돌립니다." } ?? "")
+        return "\(who) 이 기준으로 채점하고, 못 채우면 다시 시킵니다(최대 \(TaskFlow.maxRounds)회). 비워 두면 목표를 이루었는지만 봅니다." + (check.map { CheckCommand.isUnread($0) ? " agent.yaml의 확인 명령은 읽지 못해 돌리지 못합니다." : " \($0)도 함께 돌립니다." } ?? "")
     }
 
     private func field(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {

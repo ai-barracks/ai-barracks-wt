@@ -147,7 +147,7 @@ struct SettingsPage: View {
                 Toggle("일한 쪽과 같은 클라이언트가 채점", isOn: value.sameGrader)
             } footer: { Text("끄면 Claude가 한 일은 Codex가, Codex가 한 일은 Claude가 채점합니다. 배럭의 내용을 한쪽에만 보여야 하면 켜세요. 켜도 채점은 일한 대화와 다른 새 실행이 하고, 채점하지 못하면 다른 쪽에 넘기지 않고 멈춥니다.") }
             Section {
-                LabeledContent("확인 명령", value: barrack.check ?? "없음")
+                LabeledContent("확인 명령", value: barrack.check.map { CheckCommand.isUnread($0) ? "읽지 못했습니다: \($0)" : $0 } ?? "없음")
                 LabeledContent("폴더", value: barrack.path)
             } footer: { Text("확인 명령은 채점할 때 함께 돌립니다. agent.yaml의 check에서 바꿉니다.") }
         }

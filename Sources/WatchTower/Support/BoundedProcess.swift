@@ -26,6 +26,8 @@ enum BoundedProcess {
         var timeout: TimeInterval
         var outputLimit: Int
         var mergeStderr = false
+        /// Past the limit, what came last is kept instead of what came first.
+        var keepsEnd = false
         var tag = "child"
 
         init(timeout: TimeInterval, outputLimit: Int, mergeStderr: Bool = false, tag: String = "child") {
@@ -66,8 +68,8 @@ enum BoundedProcess {
             if case let .failure(failure) = started { return .failure(failure) }
             return .failure(.couldNotStart)
         }
-        let stdout = Drain(out[0], limit: options.outputLimit)
-        let stderr = options.mergeStderr ? nil : Drain(err[0], limit: options.outputLimit)
+        let stdout = Drain(out[0], limit: options.outputLimit, keepsEnd: options.keepsEnd)
+        let stderr = options.mergeStderr ? nil : Drain(err[0], limit: options.outputLimit, keepsEnd: options.keepsEnd)
         let (result, status) = wait(pid, deadline: Date().addingTimeInterval(options.timeout), cancelled: cancelled)
         finish(pid)
         let output = Output(stdout: stdout.finish(), stderr: stderr?.finish() ?? Data(), status: status)
@@ -180,21 +182,26 @@ enum BoundedProcess {
         }
     }
 
-    /// Reads a pipe to EOF on its own thread, keeping the first `limit` bytes.
+    /// Reads a pipe to EOF on its own thread, keeping the first `limit` bytes,
+    /// or the last.
     private final class Drain: @unchecked Sendable {
         private let lock = NSLock()
         private let done = DispatchSemaphore(value: 0)
+        private let limit: Int
         private var data = Data()
 
-        init(_ fd: Int32, limit: Int) {
+        init(_ fd: Int32, limit: Int, keepsEnd: Bool) {
+            self.limit = limit
             Thread.detachNewThread { [self] in
                 var buffer = [UInt8](repeating: 0, count: 16 * 1024)
                 while true {
                     let count = read(fd, &buffer, buffer.count)
                     if count <= 0 { break }
                     lock.withLock {
-                        let keep = min(count, limit - data.count)
+                        let keep = keepsEnd ? count : min(count, limit - data.count)
                         if keep > 0 { data.append(contentsOf: buffer[0..<keep]) }
+                        // Not at every read: moving the rest up costs as much as it holds.
+                        if data.count > 2 * limit { data = Data(data.suffix(limit)) }
                     }
                 }
                 close(fd)
@@ -204,7 +211,7 @@ enum BoundedProcess {
 
         func finish() -> Data {
             _ = done.wait(timeout: .now() + 2)
-            return lock.withLock { data }
+            return lock.withLock { Data(data.suffix(limit)) }
         }
     }
 }

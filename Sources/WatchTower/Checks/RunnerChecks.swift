@@ -10,7 +10,7 @@ extension Checks {
 
     private static let standIn = """
     #!/bin/bash
-    # work/N.json, grade/N.json: replies in order; N.sh runs first.
+    # work/N.json, grade/N.json: replies in order, any.json for the others; N.sh runs first.
     who=$(basename "$0"); kind=work; out=""; prev=""
     for a in "$@"; do
       case "$a" in --safe-mode|--ephemeral) kind=grade ;; esac
@@ -21,8 +21,9 @@ extension Checks {
     { echo "== $who $n"; printf '%s\\n' "$@"; } >> "$dir/args"; cat > "$dir/prompt-$n"
     if [ "$who" = claude ]; then echo '{"type":"system","subtype":"init","session_id":"sess-1"}'; else echo '{"type":"thread.started","thread_id":"sess-1"}'; fi
     [ -f "$dir/$n.sh" ] && . "$dir/$n.sh"
-    [ -f "$dir/$n.json" ] || exit 1
-    if [ "$who" = claude ]; then printf '{"type":"result","is_error":false,"session_id":"sess-1","structured_output":%s}\\n' "$(cat "$dir/$n.json")"; else cat "$dir/$n.json" > "$out"; fi
+    reply="$dir/$n.json"; [ -f "$reply" ] || reply="$dir/any.json"
+    [ -f "$reply" ] || exit 1
+    if [ "$who" = claude ]; then printf '{"type":"result","is_error":false,"session_id":"sess-1","structured_output":%s}\\n' "$(cat "$reply")"; else cat "$reply" > "$out"; fi
     """
 
     func runners() {
@@ -32,7 +33,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother()
+        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother(); brokenCheck()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -380,6 +381,180 @@ extension Checks {
         drain(stage)
         expect(state(stage, "t1").phase == .done && state(stage, "t1").changes.map(\.path) == ["c.txt"], "이어 한 일감이 다른 일감의 파일을 제 것으로 세지 않는다", "\(state(stage, "t1").phase) \(state(stage, "t1").changes.map(\.path))")
     }
+
+    // MARK: A check that failed before the task
+
+    /// Every turn says it is done and every grading gives `verdicts`; `works` change the folder first.
+    private func checked(_ name: String, _ check: String, works: [Int: String] = [:], verdicts: [Verdict] = [.met, .met]) -> (stage: Stage, state: TaskState) {
+        let stage = stage("check-\(name)", ["result.txt": "1 failed\n"])
+        try? stage.store.create(spec(folder: stage.folder.path, check: check))
+        for number in 1...9 {
+            script(stage, "work", number, reply(), shell: works[number])
+            grade(stage, number, verdicts)
+        }
+        drain(stage)
+        return (stage, state(stage))
+    }
+
+    private func told(_ stage: Stage, _ state: TaskState) -> String {
+        "work \(seen(stage, "work/n")) \(state.phase) \(state.rounds.map { "\(String(describing: $0.checkOrigin)) \(String(describing: $0.check?.verdict))" }) \(state.open.map { "\($0.kind) \($0.options)" }) \(state.now)"
+    }
+
+    private func brokenCheck() {
+        failedBefore(); failedByTask(); failsOtherwise(); requiredByGoal(); comparedOnce(); comparesAgain(); countsAgain(); countsAgainAfterLimit(); checkLine(); stoppedWhileComparing(); originalStays(); leftovers()
+    }
+
+    private func failedBefore() {
+        let (stage, asked) = checked("same", "cat result.txt; exit 1", works: [1: "echo x > made.txt"])
+        expect(seen(stage, "work/n") == "1\n" && asked.phase == .waiting && asked.rounds.map(\.checkOrigin) == [.same] && asked.open.map(\.options) == [[Decision.accept]],
+               "시작 전에도 같은 내용으로 실패한 확인은 다시 시키지 않고 묻는다", told(stage, asked))
+        let prompt = seen(stage, "grade/prompt-1")
+        expect(prompt.contains("> cat result.txt; exit 1\n> 종료 코드 1\n> 1 failed\n시작 전에도 같은 내용으로 실패했다."), "채점자는 확인 명령과 그 결과, 시작 전과의 구분을 받는다", prompt)
+        try? stage.store.send(TaskMessage(kind: .answer, decision: asked.open.first?.id, text: Decision.accept), to: "t1")
+        drain(stage)
+        let now = state(stage)
+        expect(now.phase == .done && now.rounds.last?.isMet == false && now.rounds.last?.checkOrigin == .same && now.label == "끝냄 (확인 명령 실패)", "알고 끝내도 충족으로 바꾸지 않는다", "\(told(stage, now)) \(now.label)")
+    }
+
+    private func failedByTask() {
+        let (stage, now) = checked("new", "test ! -f bad.txt", works: [1: "echo x > bad.txt"])
+        expect(seen(stage, "work/n") == "3\n" && now.rounds.map(\.checkOrigin) == [.new, .new, .new] && now.open.map(\.kind) == [.unmet], "시작 전에는 통과한 확인이 실패하면 세 번까지 다시 시킨다", told(stage, now))
+    }
+
+    private func failsOtherwise() {
+        let (stage, now) = checked("different", "cat result.txt; exit 1", works: [1: "echo '2 failed' >> result.txt"])
+        expect(seen(stage, "work/n") == "2\n" && now.rounds.map { $0.check?.verdict } == [.unmet, .cannotVerify] && now.open.map(\.options) == [[Decision.accept]], "내용이 다르면 한 번만 다시 시키고 묻는다", told(stage, now))
+        let (silent, end) = checked("silent", "exit 1")
+        expect(seen(silent, "work/n") == "2\n" && end.rounds.map { $0.check?.verdict } == [.unmet, .cannotVerify] && end.open.map(\.options) == [[Decision.accept]], "출력이 없는 실패는 같은 실패로 보지 않는다", told(silent, end))
+        let words = [end.open.first?.title, end.open.first?.detail, end.rounds.first?.check?.evidence].map { $0 ?? "" }
+        expect(words.allSatisfy { $0.contains("출력이 없어 같은 실패인지 알 수 없습니다.") && !$0.contains("다르") && !$0.contains("다릅") }, "출력이 없으면 내용이 다르다고 하지 않는다", "\(words)")
+    }
+
+    private func requiredByGoal() {
+        let (stage, now) = checked("goal", "cat result.txt; exit 1", verdicts: [.unmet, .met])
+        expect(seen(stage, "work/n") == "3\n" && now.rounds.map(\.checkOrigin) == [.same, .same, .same] && now.open.map(\.kind) == [.unmet], "기준이 그 확인의 통과를 요구하면 시작 전부터 실패했어도 다시 시킨다", told(stage, now))
+        let (sealed, asked) = checked("sealed", "echo 'sandbox-exec: sandbox_apply: Operation not permitted'; exit 1")
+        expect(asked.checkBefore == nil && asked.phase == .waiting && asked.open.map(\.options) == [[Decision.confirmed]], "돌려 보지 못한 확인은 시작 전과 견주지 않고 지금처럼 묻는다", told(sealed, asked))
+    }
+
+    private func comparedOnce() {
+        let places = scratch.appendingPathComponent("places")
+        let (stage, now) = checked("once", "pwd >> \(ShellQuote.quote(places.path)); test ! -f bad.txt", works: [1: "echo x > bad.txt"])
+        let ran = (text(places) ?? "").split(separator: "\n").map { ($0 as NSString).lastPathComponent }
+        expect(now.rounds.count == 3 && ran == ["grade", "grade-before", "grade", "grade"], "끝까지 돈 시작 전 확인은 다시 돌리지 않는다", "\(ran) \(told(stage, now))")
+        expect(!FileManager.default.fileExists(atPath: stage.store.directory("t1").appendingPathComponent("grade-before").path), "시작 전 확인에 쓴 복제본은 지운다")
+    }
+
+    /// What was measured belongs to the copy it was measured on.
+    private func comparesAgain() {
+        let stage = stage("check-again", ["result.txt": "1 failed\n"])
+        try? stage.store.create(spec(folder: stage.folder.path, check: "cat result.txt; exit 1"))
+        var old = TaskState()
+        old.checkBefore = CheckRun(command: "", exitCode: 0, tail: "", digest: nil)
+        try? stage.store.save(old, of: "t1")
+        script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+        drain(stage)
+        expect(state(stage).rounds.map(\.checkOrigin) == [.same], "시작 전 복제를 새로 뜨면 시작 전 확인도 새로 한다", told(stage, state(stage)))
+    }
+
+    /// Sent back over another failure before the copy was taken again: that was a different comparison.
+    private func countsAgain() {
+        let stage = stage("check-count", ["result.txt": "1 failed\n"])
+        try? stage.store.create(spec(folder: stage.folder.path, check: "cat result.txt; exit 1"))
+        var old = TaskState(session: "sess-1")
+        old.rounds = [GradeRound(number: 1, by: .codex, at: .now, grades: [], check: Grade(id: "check", verdict: .unmet, evidence: ""), checkOrigin: .different)]
+        old.roundsUsed = 1
+        try? stage.store.save(old, of: "t1")
+        script(stage, "work", 1, reply(), shell: "echo '2 failed' >> result.txt"); script(stage, "work", 2, reply())
+        grade(stage, 1, [.met, .met]); grade(stage, 2, [.met, .met])
+        drain(stage)
+        let now = state(stage)
+        expect(now.rounds.map { $0.check?.verdict } == [.unmet, .unmet, .cannotVerify] && seen(stage, "work/n") == "2\n", "시작 전 복제를 새로 뜨면 다시 시킨 횟수도 새로 센다", told(stage, now))
+    }
+
+    /// The new comparison is saved, and then no grader can answer.
+    private func countsAgainAfterLimit() {
+        let stage = stage("check-count-limit", ["result.txt": "1 failed\n"])
+        try? stage.store.create(spec(folder: stage.folder.path, check: "cat result.txt; exit 1"))
+        var old = TaskState(session: "sess-1")
+        old.rounds = [GradeRound(number: 1, by: .codex, at: .now, grades: [], check: Grade(id: "check", verdict: .unmet, evidence: ""), checkOrigin: .different)]
+        old.roundsUsed = 1
+        try? stage.store.save(old, of: "t1")
+        script(stage, "work", 1, reply(), shell: "echo '2 failed' >> result.txt"); script(stage, "work", 2, reply())
+        limitGrading(stage)
+        for number in 3...6 { grade(stage, number, [.met, .met]) }
+        drain(stage)
+        let limited = state(stage)
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        let now = state(stage)
+        expect(limited.phase == .paused && limited.checkBefore != nil && now.rounds.map { $0.check?.verdict } == [.unmet, .unmet, .cannotVerify] && now.roundsUsed == 3,
+               "새로 견준 뒤 채점이 끊겨도 이전 복제와 견준 것은 세지 않는다", told(stage, limited) + " → " + told(stage, now))
+    }
+
+    /// From agent.yaml to the end of the task.
+    private func checkLine() {
+        func ended(_ name: String, _ line: String) -> TaskState {
+            let stage = stage("check-line-" + name, ["agent.yaml": line + "\n", "verify all.sh": "echo 1 failed; exit 1\n"])
+            try? stage.store.create(spec(folder: stage.folder.path, check: Barrack(name: "demo", path: stage.folder.path).check))
+            script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+            drain(stage)
+            return state(stage)
+        }
+        let quoted = ended("quoted", "check: 'sh ''verify all.sh'''")
+        expect(quoted.phase == .waiting && quoted.rounds.first?.check?.evidence.contains("1 failed") == true, "따옴표가 든 확인 명령도 잘리지 않고 돈다", "\(quoted.phase) \(quoted.now)")
+        let broken = ended("broken", "check: 'sh' 'verify all.sh'")
+        expect(broken.phase == .waiting && broken.rounds.first?.check?.verdict == .cannotVerify && broken.open.first?.detail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 사용자에게 묻는다", "\(broken.phase) \(broken.now)")
+    }
+
+    /// Both runs of the check, on a barrack outside the home folder.
+    private func originalStays() {
+        let place = scratch.appendingPathComponent("run-check-original").path
+        let folder = ShellQuote.quote(place + "/barrack"), before = ShellQuote.quote(place + "/home/tasks/t1/before")
+        let (stage, now) = checked("original", "rm -f \(folder)/result.txt \(before)/result.txt; echo x > \(folder)/more.txt; echo done; exit 1")
+        let left = ["barrack", "home/tasks/t1/before"].map { text(stage.home.appendingPathComponent($0 + "/result.txt")) }
+        expect(now.rounds.count == 1 && left == ["1 failed\n", "1 failed\n"] && now.changes.isEmpty, "확인 명령은 채점하는 동안 원래 폴더와 시작 전 상태를 바꾸지 못한다", "\(left) \(now.changes) \(told(stage, now))")
+    }
+
+    /// Copies left by a runner that died in the middle of a check.
+    private func leftovers() {
+        let stage = stage("check-left"), directory = stage.store.directory("t1")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        var ended = TaskState(phase: .done)
+        ended.endedAt = .now
+        try? stage.store.save(ended, of: "t1")
+        for name in ["grade", "grade-before"] { write("x", directory.appendingPathComponent(name + "/a.txt")) }
+        drain(stage)
+        expect(!["grade", "grade-before"].contains { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }, "실행기가 죽어 남은 채점용 복제본을 다음 실행기가 지운다")
+    }
+
+    private func stoppedWhileComparing() {
+        let stage = stage("check-stop"), store = stage.store
+        let go = stage.home.appendingPathComponent("go"), ran = stage.home.appendingPathComponent("ran")
+        let check = "case $PWD in *grade-before) echo x >> \(ShellQuote.quote(ran.path)); [ -f \(ShellQuote.quote(go.path)) ] || sleep 30;; esac; echo 1 failed; exit 1"
+        try? store.create(spec(folder: stage.folder.path, check: check))
+        script(stage, "work", 1, reply()); script(stage, "work", 2, reply()); grade(stage, 1, [.met, .met])
+        let seen = Seen()
+        DispatchQueue.global().async {
+            // Not before the check has begun: the release build is fast.
+            for _ in 0..<100 where !seen.line.hasPrefix("시작 전") || (try? Data(contentsOf: ran))?.isEmpty != false {
+                usleep(200_000)
+                seen.line = store.load("t1")?.state.now ?? ""
+            }
+            seen.sent = .now
+            try? store.send(TaskMessage(kind: .stop), to: "t1")
+        }
+        drain(stage)
+        let now = state(stage)
+        expect(seen.line == "시작 전 상태에서도 확인 명령을 돌려 보는 중", "시작 전 확인을 하는 동안 그렇게 보인다", seen.line)
+        expect(now.phase == .stopped && now.checkBefore == nil && Date().timeIntervalSince(seen.sent) < 10, "시작 전 확인을 하다 중지하면 바로 멈추고 그 결과는 남기지 않는다", told(stage, now))
+        write("", go)
+        try? store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        expect(state(stage).rounds.map(\.checkOrigin) == [.same] && text(ran) == "x\nx\n", "중지로 끊긴 시작 전 확인은 이어 하면 다시 돌린다", told(stage, state(stage)))
+    }
+
+    private final class Seen: @unchecked Sendable { var line = "", sent = Date.distantPast }
 
     /// The app's own store inside the barrack cannot be copied into itself.
     private func aroundStore() {

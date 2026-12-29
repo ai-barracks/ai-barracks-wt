@@ -22,7 +22,7 @@ extension TaskState {
         case .waiting: "결정 필요"
         case .paused: "멈춤"
         case .stopped: "중지함"
-        case .done: rounds.last?.isMet == true ? "끝남" : "끝냄 (기준 미충족)"
+        case .done: rounds.last?.isMet == true ? "끝남" : rounds.last?.failsOnlyCheck == true ? "끝냄 (확인 명령 실패)" : "끝냄 (기준 미충족)"
         }
     }
 
@@ -136,6 +136,12 @@ struct WordButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.foregroundStyle(isEnabled ? Tokens.teal : Tokens.textTertiary).underline(isEnabled).opacity(configuration.isPressed ? 0.6 : 1).contentShape(Rectangle())
     }
+}
+
+/// The app's own first line, then what a command printed, letter by letter.
+func evidence(_ text: String) -> AttributedString {
+    guard let end = text.firstIndex(where: \.isNewline) else { return inline(text) }
+    return inline(String(text[..<end])) + AttributedString(String(text[end...]))
 }
 
 /// `code` and **bold** in one line of an agent's words.

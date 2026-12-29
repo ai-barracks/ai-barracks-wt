@@ -35,7 +35,7 @@ final class TaskRunner {
     }
 
     func drain() {
-        removeOldSnapshots()
+        removeOldSnapshots(); removeGradeCopies()
         // A task whose state cannot be saved would be picked again forever.
         while let id = pick(), let run = TaskRun(id: id, store: store, program: program), run.go() {}
     }
@@ -54,6 +54,12 @@ final class TaskRunner {
         }
         for record in records where record.state.phase.isTerminal { TaskRun(id: record.id, store: store, program: program)?.undoIfAsked() }
         return records.first { $0.state.phase == .queued }?.id
+    }
+
+    /// Left by a runner that died while grading. This one holds the folder:
+    /// nobody is grading in them now.
+    private func removeGradeCopies() {
+        for record in mine() { [store.gradeCopy(record.id), store.gradeBefore(record.id)].forEach { try? FileManager.default.removeItem(at: $0) } }
     }
 
     private func removeOldSnapshots() {
