@@ -42,20 +42,46 @@ enum CheckCommand {
     static let timeout: TimeInterval = 1200
     private static let outputLimit = 4 * 1024 * 1024
 
+    /// nil: the barrack has no check. A line that cannot be read comes back
+    /// whole, key and all (`isUnread`): part of a command may pass.
     static func value(inYAML text: String) -> String? {
-        for line in text.components(separatedBy: .newlines) where line.hasPrefix("check:") {
-            var value = line.dropFirst("check:".count).trimmingCharacters(in: .whitespaces)
-            if let quote = value.first, quote == "\"" || quote == "'", let end = value.dropFirst().firstIndex(of: quote) {
-                value = String(value[value.index(after: value.startIndex)..<end])
-            } else if let comment = value.range(of: #"\s+#.*$"#, options: .regularExpression) {
-                value = String(value[..<comment.lowerBound])
+        let lines = text.components(separatedBy: .newlines)
+        guard let index = lines.firstIndex(where: { $0.hasPrefix("check:") }) else { return nil }
+        let next = lines[(index + 1)...].first { $0.range(of: #"^\s*(#|$)"#, options: .regularExpression) == nil }
+        let goesOnBelow = next?.first?.isWhitespace == true
+        guard !goesOnBelow, let value = scalar(String(lines[index].dropFirst("check:".count))) else { return lines[index].trimmingCharacters(in: .whitespaces) }
+        return value.trimmingCharacters(in: .whitespaces).isEmpty || value == "null" || value == "~" ? nil : value
+    }
+
+    static func isUnread(_ check: String) -> Bool { check.hasPrefix("check:") }
+
+    private static let escapes: [Character: Character] = ["\"": "\"", "\\": "\\", "/": "/", "n": "\n", "t": "\t"]
+
+    /// One YAML value on one line, without its comment. nil: not one this can read.
+    private static func scalar(_ text: String) -> String? {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        guard let quote = value.first, quote == "\"" || quote == "'" else {
+            if value.hasPrefix("|") || value.hasPrefix(">") { return nil }
+            return text.replacingOccurrences(of: #"(^|\s)#.*$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        }
+        var result = "", rest = value.dropFirst()
+        while let character = rest.popFirst() {
+            if character == "\\", quote == "\"" {
+                guard let plain = rest.popFirst().flatMap({ escapes[$0] }) else { return nil }
+                result.append(plain)
+            } else if character != quote {
+                result.append(character)
+            } else if quote == "'", rest.first == quote {
+                result.append(rest.removeFirst())
+            } else {
+                return rest.isEmpty || rest.range(of: #"^\s+#"#, options: .regularExpression) != nil ? result : nil
             }
-            return value.isEmpty || value == "null" || value == "~" ? nil : value
         }
         return nil
     }
 
     static func measure(_ command: String, in copy: URL, keeping kept: [URL], stopped: @escaping @Sendable () -> Bool) -> CheckRun {
+        guard !isUnread(command) else { return CheckRun(command: command, exitCode: nil, tail: "agent.yaml의 확인 명령을 읽지 못했습니다: `\(command)`", digest: nil) }
         let arguments = ["-p", profile(copy, keeping: kept), "/bin/zsh", "-lc", UserShell.pathPrefix + command]
         var options = BoundedProcess.Options(timeout: timeout, outputLimit: outputLimit, mergeStderr: true, tag: "check")
         options.keepsEnd = true
@@ -83,8 +109,8 @@ enum CheckCommand {
 
     /// "0.12s", "35 ms", "1m 2s", with the brackets some tools put around it
     /// (and leave out when a test is fast). Only as a word: "timeout[5s]" is a
-    /// test's own name.
-    private static let timeTaken = #"(?m)(^|[ \t])[(\[]?(\d+m[ \t]?)?\d+(\.\d+)?[ \t]?(ms|µs|μs|us|ns|s|secs?|seconds?)(?=[\s,.;:)\]]|$)[)\]]?"#
+    /// test's own name, and so is "5s.test.ts".
+    private static let timeTaken = #"(?m)(^|[ \t])[(\[]?(\d+m[ \t]?)?\d+(\.\d+)?[ \t]?(ms|µs|μs|us|ns|s|secs?|seconds?)(?=[\s,;:)\]]|\.?(\s|$))[)\]]?"#
 
     /// The output without what differs from run to run: colours, the place of
     /// the copy and times taken. Other numbers stay ("3 failed" is not "4

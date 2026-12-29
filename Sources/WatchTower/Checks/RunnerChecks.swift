@@ -401,7 +401,7 @@ extension Checks {
     }
 
     private func brokenCheck() {
-        failedBefore(); failedByTask(); failsOtherwise(); requiredByGoal(); comparedOnce(); comparesAgain(); countsAgain(); stoppedWhileComparing(); originalStays(); leftovers()
+        failedBefore(); failedByTask(); failsOtherwise(); requiredByGoal(); comparedOnce(); comparesAgain(); countsAgain(); countsAgainAfterLimit(); checkLine(); stoppedWhileComparing(); originalStays(); leftovers()
     }
 
     private func failedBefore() {
@@ -470,6 +470,41 @@ extension Checks {
         drain(stage)
         let now = state(stage)
         expect(now.rounds.map { $0.check?.verdict } == [.unmet, .unmet, .cannotVerify] && seen(stage, "work/n") == "2\n", "시작 전 복제를 새로 뜨면 다시 시킨 횟수도 새로 센다", told(stage, now))
+    }
+
+    /// The new comparison is saved, and then no grader can answer.
+    private func countsAgainAfterLimit() {
+        let stage = stage("check-count-limit", ["result.txt": "1 failed\n"])
+        try? stage.store.create(spec(folder: stage.folder.path, check: "cat result.txt; exit 1"))
+        var old = TaskState(session: "sess-1")
+        old.rounds = [GradeRound(number: 1, by: .codex, at: .now, grades: [], check: Grade(id: "check", verdict: .unmet, evidence: ""), checkOrigin: .different)]
+        old.roundsUsed = 1
+        try? stage.store.save(old, of: "t1")
+        script(stage, "work", 1, reply(), shell: "echo '2 failed' >> result.txt"); script(stage, "work", 2, reply())
+        limitGrading(stage)
+        for number in 3...6 { grade(stage, number, [.met, .met]) }
+        drain(stage)
+        let limited = state(stage)
+        try? stage.store.send(TaskMessage(kind: .resume), to: "t1")
+        drain(stage)
+        let now = state(stage)
+        expect(limited.phase == .paused && limited.checkBefore != nil && now.rounds.map { $0.check?.verdict } == [.unmet, .unmet, .cannotVerify] && now.roundsUsed == 3,
+               "새로 견준 뒤 채점이 끊겨도 이전 복제와 견준 것은 세지 않는다", told(stage, limited) + " → " + told(stage, now))
+    }
+
+    /// From agent.yaml to the end of the task.
+    private func checkLine() {
+        func ended(_ name: String, _ line: String) -> TaskState {
+            let stage = stage("check-line-" + name, ["agent.yaml": line + "\n", "verify all.sh": "echo 1 failed; exit 1\n"])
+            try? stage.store.create(spec(folder: stage.folder.path, check: Barrack(name: "demo", path: stage.folder.path).check))
+            script(stage, "work", 1, reply()); grade(stage, 1, [.met, .met])
+            drain(stage)
+            return state(stage)
+        }
+        let quoted = ended("quoted", "check: 'sh ''verify all.sh'''")
+        expect(quoted.phase == .waiting && quoted.rounds.first?.check?.evidence.contains("1 failed") == true, "따옴표가 든 확인 명령도 잘리지 않고 돈다", "\(quoted.phase) \(quoted.now)")
+        let broken = ended("broken", "check: 'sh' 'verify all.sh'")
+        expect(broken.phase == .waiting && broken.rounds.first?.check?.verdict == .cannotVerify && broken.open.first?.detail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 사용자에게 묻는다", "\(broken.phase) \(broken.now)")
     }
 
     /// Both runs of the check, on a barrack outside the home folder.

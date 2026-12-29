@@ -78,6 +78,7 @@ extension Checks {
         expect(CheckCommand.value(inYAML: "name: x\ncheck: \"make test\" # 시험\n") == "make test", "agent.yaml의 확인 명령: 따옴표")
         expect(CheckCommand.value(inYAML: "check: npm test  # 시험") == "npm test", "agent.yaml의 확인 명령: 주석")
         expect(CheckCommand.value(inYAML: "x:\n  check: no\n") == nil && CheckCommand.value(inYAML: "check:\n") == nil, "안쪽 값이나 빈 값은 확인 명령이 아니다")
+        checkLines()
         let copy = folder("check", ["a.txt": "x"])
         func grade(_ run: CheckRun) -> Grade { CheckCommand.grade(run, before: nil, origin: CheckCommand.origin(now: run, before: nil), askedOnce: false) }
         expect(grade(CheckCommand.measured("t", status: 1, output: Data("error: x\nsandbox-exec: sandbox_apply: Operation not permitted\nerror: y\n".utf8), in: copy)).verdict == .cannotVerify, "격리 때문에 못 돌린 확인은 실패가 아니다")
@@ -93,6 +94,24 @@ extension Checks {
         try? FileManager.default.removeItem(atPath: outside)
     }
 
+    private func checkLines() {
+        let read = ["check: 'sh ''scripts/verify all.sh'''": "sh 'scripts/verify all.sh'", "check: 'echo ''a''; exit 1' # 시험": "echo 'a'; exit 1",
+                    #"check: "sh \"scripts/verify all.sh\"""#: #"sh "scripts/verify all.sh""#, #"check: "grep -q 'a\\.b' x"  # 시험"#: #"grep -q 'a\.b' x"#,
+                    "check: a#b \n\n# 다음\nname: x": "a#b", "check: npm test\n  # 시험\nname: x": "npm test"]
+        for (line, command) in read.sorted(by: { $0.key < $1.key }) {
+            let got = CheckCommand.value(inYAML: line)
+            expect(got == command, "agent.yaml의 확인 명령을 따옴표까지 읽는다: \(line)", got ?? "nil")
+        }
+        for line in ["check: # 나중에", "check: '' # 없음", "check: ' '"] {
+            expect(CheckCommand.value(inYAML: line) == nil, "주석이나 빈 값은 확인 명령이 아니다: \(line)", CheckCommand.value(inYAML: line) ?? "nil")
+        }
+        for text in ["check: 'sh a.sh' b", "check: \"sh a.sh\"#b", "check: 'sh a.sh", "check: \"sh a.sh\\\"", #"check: "grep 'a\.b' x""#, "check: |\n  sh a.sh", "check: >-", "check: sh\n  a.sh", "check:\n  sh a.sh"] {
+            let got = CheckCommand.value(inYAML: text + "\nname: x")
+            let run = got.map { CheckCommand.measure($0, in: folder("check-line"), keeping: []) { false } }
+            expect(got == text.components(separatedBy: "\n")[0] && run?.exitCode == nil && run?.tail.contains("읽지 못했습니다") == true, "읽지 못한 확인 명령은 없는 것도 통과도 아니다: \(text)", "\(got ?? "nil") \(String(describing: run?.exitCode)) \(run?.tail ?? "")")
+        }
+    }
+
     private func comparing(_ copy: URL) {
         let shown = String(evidence("`x` 종료 코드 1\n[a](http://b) *c* `d`").characters)
         expect(shown == "x 종료 코드 1\n[a](http://b) *c* `d`", "확인 명령의 출력은 서식 없이 그대로 보인다", shown)
@@ -106,6 +125,8 @@ extension Checks {
         func isSame(_ a: String, _ b: String) -> Bool { CheckCommand.digest(a, in: place) == CheckCommand.digest(b, in: place) }
         expect(!isSame("A\nFAIL\nB\nPASS", "A\nPASS\nB\nFAIL"), "실패한 시험이 바뀌면 같은 줄로 되어 있어도 같지 않다")
         expect(!isSame("FAIL timeout[5s]", "FAIL timeout[10s]") && !isSame("FAIL wait_5s", "FAIL wait_10s") && !isSame("FAIL 5s-limit", "FAIL 10s-limit"), "시험 이름에 든 시간은 지우지 않는다")
+        expect(!isSame("FAIL 5s.test.ts", "FAIL 10s.test.ts"), "파일 이름에 든 시간은 지우지 않는다")
+        expect(isSame("ran in 3.4s. ok\nin 3.4s.", "ran in 0.1s. ok\nin 12s."), "문장 끝의 걸린 시간은 지운다")
         expect(isSame("ok a (0.12s)\nin 3.4s\nb [12 ms]\n0.5s\nin 1m 2s.", "ok a (3s)\nin 0.1s\nb [7 ms]\n12s\nin 2m 59s."), "걸린 시간은 줄 시작이나 공백 뒤에 있으면 지운다")
         expect(CheckCommand.digest("1 failed", in: place) != CheckCommand.digest("2 failed", in: place) && CheckCommand.digest(" \n", in: place) == nil, "개수가 다르면 다르고, 빈 출력은 견줄 수 없다")
     }

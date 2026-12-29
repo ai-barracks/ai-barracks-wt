@@ -106,6 +106,8 @@ struct TaskState: Codable, Equatable, Sendable {
     /// The check on the folder as it was before the task: run only after it
     /// failed on the finished folder, and not again once it ran to its end.
     var checkBefore: CheckRun?
+    /// How many of `rounds` were compared with an older copy of the folder.
+    var roundsBeforeSnapshot: Int?
     /// Written to the agent when the task goes on.
     var note: String?
     var resumeAt: Date?

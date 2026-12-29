@@ -89,6 +89,7 @@ final class TaskRun {
             if !state.hasSnapshot {
                 state.hasSnapshot = snapshot.take()
                 state.checkBefore = nil
+                state.roundsBeforeSnapshot = state.rounds.count
             }
         }
         while !state.phase.isTerminal, state.phase != .paused {
@@ -187,11 +188,11 @@ final class TaskRun {
         }
         let check = spec.permission == .readOnly ? nil : spec.check.map { measure($0, in: copy) }
         if stopAsked() { return }
-        // Sent back over a comparison with another copy does not count here.
-        let isFirstComparison = state.checkBefore == nil
         if let check, !checkBefore(check) { return }
         let origin = check.flatMap { CheckCommand.origin(now: $0, before: state.checkBefore) }
-        let askedOnce = !isFirstComparison && state.rounds.suffix(state.roundsUsed).contains { $0.checkOrigin?.isPerhapsNew == true }
+        // Sent back over a comparison with an older copy does not count here.
+        let compared = state.rounds.dropFirst(state.roundsBeforeSnapshot ?? 0).suffix(state.roundsUsed)
+        let askedOnce = compared.contains { $0.checkOrigin?.isPerhapsNew == true }
         let checkGrade = check.map { CheckCommand.grade($0, before: state.checkBefore, origin: origin, askedOnce: askedOnce) }
         var failures: [GraderFailure] = []
         for client in spec.graders {
