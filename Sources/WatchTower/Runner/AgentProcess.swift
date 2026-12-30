@@ -12,6 +12,8 @@ enum TurnEnd: Equatable, Sendable {
 /// Runs one client turn: prompt on stdin, events read line by line while it
 /// runs, the whole process group killed on stop and after the root exits.
 final class AgentProcess {
+    /// The task it works for.
+    let task: String
     let client: Client
     let command: ClientCommand
     let folder: URL
@@ -25,7 +27,8 @@ final class AgentProcess {
     private var isLimit = false
     private var resumeAt: Date?
 
-    init(client: Client, command: ClientCommand, folder: URL, log: URL?, replyFile: URL?) {
+    init(task: String, client: Client, command: ClientCommand, folder: URL, log: URL?, replyFile: URL?) {
+        self.task = task
         self.client = client
         self.command = command
         self.folder = folder
@@ -41,7 +44,7 @@ final class AgentProcess {
         let errorFile = open(errors.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         defer { close(errorFile); unlink(errors.path) }
         let pid = BoundedProcess.startInteractive(URL(fileURLWithPath: "/bin/zsh"), Self.shell(command.arguments), cwd: folder,
-                                                  environment: Self.environment(), stdin: input[0], stdout: output[1], stderr: errorFile, tag: "agent")
+                                                  environment: Self.environment(task: task), stdin: input[0], stdout: output[1], stderr: errorFile, tag: "agent")
         close(input[0]); close(output[1])
         guard let pid else { close(input[1]); close(output[0]); return .failed("프로세스를 시작할 수 없습니다.") }
         Self.send(command.input, to: input[1])
@@ -108,6 +111,11 @@ final class AgentProcess {
     /// Without the marks of a Claude session this app may have been started from.
     static func environment() -> [String: String] {
         ProcessInfo.processInfo.environment.filter { $0.key != "CLAUDECODE" && !$0.key.hasPrefix("CLAUDE_CODE_") && $0.key != "MAP_SESSION_ID" }
+    }
+
+    /// aib refuses to change its automatic commit and push for an agent.
+    static func environment(task: String) -> [String: String] {
+        environment().merging(["AIBWT_TASK_ID": task]) { $1 }
     }
 
     private static func send(_ text: String, to pipe: Int32) {

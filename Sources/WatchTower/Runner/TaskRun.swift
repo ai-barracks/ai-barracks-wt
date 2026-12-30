@@ -95,6 +95,7 @@ final class TaskRun {
         while !state.phase.isTerminal, state.phase != .paused {
             if stopAsked() { return readMail() }
             runApproved()
+            if state.phase == .paused { break }
             if stopAsked() { return readMail() }
             state = TaskFlow.settle(spec, state)
             if state.phase.isTerminal { break }
@@ -125,9 +126,13 @@ final class TaskRun {
             state.decisions[index].startedAt = .now
             state.phase = .running
             state.now = "승인한 명령을 실행하는 중: \(command)"
-            guard saved() else { return pauseUnsaved() }
+            guard saved() else {
+                // Not run, so not "started" either.
+                state.decisions[index].startedAt = nil
+                return pauseUnsaved()
+            }
             let id = id, store = store
-            state.decisions[index].outcome = ActionRunner.run(command, in: folder) { store.mail(id).contains { $0.message.kind == .stop } }
+            state.decisions[index].outcome = ActionRunner.run(command, for: id, in: folder) { store.mail(id).contains { $0.message.kind == .stop } }
             save()
             if stopAsked() { return }
         }
@@ -141,7 +146,7 @@ final class TaskRun {
         guard saved() else { return pauseUnsaved() }
         let setup = setup(schema: AgentReply.schema, name: "work")
         let command = ClientCommand.work(spec, session: state.session, prompt: TaskFlow.told(prompt, spec, state), hasSnapshot: state.hasSnapshot, setup: setup)
-        let process = AgentProcess(client: spec.client, command: command, folder: folder, log: store.log(id),
+        let process = AgentProcess(task: id, client: spec.client, command: command, folder: folder, log: store.log(id),
                                    replyFile: spec.client == .codex ? setup.reply : nil)
         let end = process.run(onEvent: { [self] in follow($0) }, stopped: stopCheck())
         switch end {
@@ -245,7 +250,7 @@ final class TaskRun {
         let prompt = Prompts.grade(spec, state: state, before: state.hasSnapshot ? snapshot.before.path : nil, check: check, origin: origin)
         var message = "\(client.label)의 채점에 빠진 기준이 있습니다."
         for _ in 0..<2 {
-            let process = AgentProcess(client: client, command: .grade(by: client, prompt: prompt, setup: setup), folder: copy,
+            let process = AgentProcess(task: id, client: client, command: .grade(by: client, prompt: prompt, setup: setup), folder: copy,
                                        log: directory.appendingPathComponent("grade.jsonl"), replyFile: client == .codex ? setup.reply : nil)
             switch process.run(onEvent: { _ in }, stopped: stopCheck()) {
             case .stopped: return .failure(GraderFailure(message: "", isStop: true))

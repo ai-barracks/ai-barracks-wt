@@ -272,6 +272,79 @@ extension Checks {
         expect(lock == nil && !FolderLock.isHeld(place.path, in: locks), "실행기가 끝나면 풀린다")
     }
 
+    /// What aib reads of `occupancy/<id>.json`; nil when there is none.
+    func occupancy(_ id: String, in store: TaskStore) -> [String: Any]? {
+        (try? Data(contentsOf: Occupancy.file(id, in: store.occupancy))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    func occupancies() {
+        let home = scratch.appendingPathComponent("occupied"), place = folder("occupied-barrack"), link = scratch.appendingPathComponent("occupied-link")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: place)
+        let store = TaskStore(root: home.appendingPathComponent("dev"), shared: home.appendingPathComponent("aibwt"))
+        func put(_ phase: Phase) { try? store.save(TaskState(phase: phase, endedAt: Date(timeIntervalSince1970: 1_798_000_000.7)), of: "t1") }
+        try? store.create(spec(folder: link.path))
+        put(.queued)
+        expect(occupancy("t1", in: store) == nil, "차례를 기다리는 일감은 폴더를 쓴다고 적지 않는다")
+        for phase in [Phase.running, .grading, .waiting, .paused, .done, .stopped] {
+            put(phase)
+            let now = occupancy("t1", in: store) ?? [:]
+            let isEndRight = phase.isTerminal ? now["ended_at"] as? Int == 1_798_000_000 : now["ended_at"] is NSNull
+            expect(now.count == 5 && now["schema"] as? Int == 1 && now["task"] as? String == "t1" && now["folder"] as? String == place.path && now["phase"] as? String == phase.rawValue && isEndRight,
+                   "일감이 쓰는 폴더를 공개 기록으로 남긴다 (\(phase.rawValue))", "\(now)")
+        }
+        let file = Occupancy.file("t1", in: store.occupancy)
+        let mode = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.posixPermissions] as? Int
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("aibwt/occupancy").path)) ?? []
+        expect(mode == 0o600 && names == ["t1.json"], "공개 기록은 본인만 읽고, 개발판도 함께 쓰는 자리에 남긴다", "\(mode ?? 0) \(names)")
+        put(.queued)
+        expect(occupancy("t1", in: store)?["phase"] as? String == "stopped", "중지한 일감을 다시 줄 세워도 지난 끝의 기록은 남는다")
+        try? store.remove("t1")
+        expect(store.load("t1") != nil && occupancy("t1", in: store) != nil, "다시 시작한 일감은 지난 화면에서 지우지 못한다")
+        put(.stopped)
+        try? store.send(TaskMessage(kind: .resume), to: "t1")
+        try? store.remove("t1")
+        expect(store.load("t1") != nil, "이어 하라고 한 일감도 지우지 못한다")
+        store.discard(store.mail("t1").map(\.file))
+        let other = folder("occupied-other")
+        try? FileManager.default.removeItem(at: link)
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+        expect(store.fillOccupancy() && occupancy("t1", in: store)?["folder"] as? String == place.path, "끝난 뒤 링크가 바뀌어도 일한 폴더를 그대로 둔다", "\(occupancy("t1", in: store) ?? [:])")
+        try? store.save(TaskState(phase: .done), of: "t1")
+        expect(occupancy("t1", in: store)?["ended_at"] is Int && store.load("t1")?.state.endedAt != nil, "끝난 기록에는 처음부터 끝난 때가 있다")
+        try? store.remove("t1")
+        expect(!FileManager.default.fileExists(atPath: file.path) && store.load("t1") == nil, "일감을 지우면 공개 기록도 지운다")
+        fillsOccupancy()
+    }
+
+    private func fillsOccupancy() {
+        let store = TaskStore(root: scratch.appendingPathComponent("fill")), place = folder("fill-barrack")
+        expect(store.fillOccupancy() && (try? FileManager.default.contentsOfDirectory(atPath: store.occupancy.path)) == [], "일감이 없어도 공개 기록의 폴더는 만든다")
+        for id in ["done", "queued", "broken"] { try? store.create(spec(id, folder: place.path)) }
+        try? store.save(TaskState(phase: .done, endedAt: Date(timeIntervalSince1970: 1_600_000_000)), of: "done")
+        write("{", store.directory("broken").appendingPathComponent("state.json"))
+        // As 0.4.0 leaves it.
+        try? FileManager.default.removeItem(at: store.occupancy)
+        let isComplete = store.fillOccupancy()
+        expect(isComplete && occupancy("done", in: store)?["ended_at"] as? Int == 1_600_000_000 && occupancy("broken", in: store)?["phase"] as? String == "paused" && occupancy("queued", in: store) == nil,
+               "앱을 켜면 전에 맡긴 일감의 기록을 채우고, 상태를 읽을 수 없으면 멈춤으로 적는다")
+        let old = #"{"phase":"running"}"#, file = Occupancy.file("done", in: store.occupancy)
+        write(old, file)
+        try? FileManager.default.removeItem(at: Occupancy.file("broken", in: store.occupancy))
+        var lock = FolderLock(folder: place.path, in: store.locks)
+        let isFilled = store.fillOccupancy()
+        expect(lock != nil && isFilled && text(file) == old && occupancy("broken", in: store) != nil, "실행기가 도는 폴더에서는 빠진 기록만 채운다", text(file) ?? "없음")
+        lock = nil
+        expect(lock == nil && store.fillOccupancy() && occupancy("done", in: store)?["phase"] as? String == "done", "실행기가 없으면 낡은 기록을 바로잡는다", text(file) ?? "없음")
+        write(old, file)
+        if let record = store.load("done") { store.catchUpOccupancy(record) }
+        expect(occupancy("done", in: store)?["phase"] as? String == "done", "이전 버전의 실행기가 바꾼 상태를 기록이 따라간다", text(file) ?? "없음")
+        try? store.create(spec("lost", folder: place.path))
+        write("{}", store.directory("lost").appendingPathComponent("state.json"))
+        write("{", store.directory("lost").appendingPathComponent("spec.json"))
+        expect(store.fillOccupancy() && occupancy("lost", in: store)?["phase"] as? String == "unknown" && occupancy("lost", in: store)?["folder"] is NSNull,
+               "어느 폴더인지 읽을 수 없는 일감은 모른다고 적는다", "\(occupancy("lost", in: store) ?? [:])")
+    }
+
     func documents() {
         let root = folder("docs", ["RULES.md": "a", "sessions/s.md": "- **Task**: 할 일\n- **Client**: Codex CLI\n- **Started**: 2026-12-23 10:00\n", "sessions/empty.md": "- **Task**: (pending)\n",
                                    "agent.yaml": "name: x\napproval: all  # 모두\n", "wiki/topics/a.md": "x", "wiki/topics/b.md": "x",

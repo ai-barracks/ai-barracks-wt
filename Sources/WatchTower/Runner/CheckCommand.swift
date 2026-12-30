@@ -197,10 +197,10 @@ enum CheckCommand {
 enum ActionRunner {
     static let timeout: TimeInterval = 1200
 
-    static func run(_ command: String, in folder: URL, stopped: @escaping @Sendable () -> Bool) -> CommandOutcome {
+    static func run(_ command: String, for task: String, in folder: URL, stopped: @escaping @Sendable () -> Bool) -> CommandOutcome {
         let options = BoundedProcess.Options(timeout: timeout, outputLimit: 4 * 1024 * 1024, mergeStderr: true, tag: "action")
         let result = BoundedProcess.run(URL(fileURLWithPath: "/bin/zsh"), UserShell.loginArguments(command), cwd: folder,
-                                        environment: AgentProcess.environment(), options: options, cancelled: stopped)
+                                        environment: AgentProcess.environment(task: task), options: options, cancelled: stopped)
         switch result {
         case let .success(output): return CommandOutcome(exitCode: output.status, output: tail(String(decoding: output.stdout, as: UTF8.self), limit: 6000))
         case .failure(.couldNotStart), .failure(.notStarted): return CommandOutcome(exitCode: 127, output: "실행하지 못했습니다.")

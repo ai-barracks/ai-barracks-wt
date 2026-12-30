@@ -58,6 +58,7 @@ final class AppModel {
         guard loop == nil else { return }
         notifier.onOpen = { [weak self] id in self?.show(id) }
         updater.start()
+        if !store.fillOccupancy() { problem = "일감이 쓰는 폴더를 기록하지 못했습니다. 디스크 공간을 확인해 주세요. 그동안 aib의 자동 커밋·푸시가 이 폴더를 피하지 못할 수 있습니다." }
         loop = Task { [weak self] in
             self?.refresh()
             if self?.place == .decisions, self?.waiting.isEmpty == true, let first = self?.barracks.first { self?.go(to: .barrack(first.path)) }
@@ -92,7 +93,9 @@ final class AppModel {
             if let known = old[id], stamps[id] == stamp { return known }
             stamps[id] = stamp
             changed = true
-            return store.load(id)
+            let record = store.load(id)
+            if let record { store.catchUpOccupancy(record) }
+            return record
         }
         restoreLostAnswers()
         guard changed else { return }
