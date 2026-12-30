@@ -95,6 +95,7 @@ final class TaskRun {
         while !state.phase.isTerminal, state.phase != .paused {
             if stopAsked() { return readMail() }
             runApproved()
+            if state.phase == .paused { break }
             if stopAsked() { return readMail() }
             state = TaskFlow.settle(spec, state)
             if state.phase.isTerminal { break }
@@ -125,9 +126,13 @@ final class TaskRun {
             state.decisions[index].startedAt = .now
             state.phase = .running
             state.now = "승인한 명령을 실행하는 중: \(command)"
-            guard saved() else { return pauseUnsaved() }
+            guard saved() else {
+                // Not run, so not "started" either.
+                state.decisions[index].startedAt = nil
+                return pauseUnsaved()
+            }
             let id = id, store = store
-            state.decisions[index].outcome = ActionRunner.run(command, in: folder) { store.mail(id).contains { $0.message.kind == .stop } }
+            state.decisions[index].outcome = ActionRunner.run(command, for: id, in: folder) { store.mail(id).contains { $0.message.kind == .stop } }
             save()
             if stopAsked() { return }
         }

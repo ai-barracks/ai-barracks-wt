@@ -93,7 +93,9 @@ final class AppModel {
             if let known = old[id], stamps[id] == stamp { return known }
             stamps[id] = stamp
             changed = true
-            return store.load(id)
+            let record = store.load(id)
+            if let record { store.catchUpOccupancy(record) }
+            return record
         }
         restoreLostAnswers()
         guard changed else { return }

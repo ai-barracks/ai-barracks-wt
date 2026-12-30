@@ -74,8 +74,14 @@ struct TaskStore: Sendable {
         // Still ahead when the client gave it (`AgentProcess`). A limit that ended
         // since then is over, not unknown (`RunnerNeed.goesOnAt`).
         if state.phase == .paused, let end = state.resumeAt { state.resumeAt = max(end, now.addingTimeInterval(1)) }
+        // The end is dated once, at the first save of it.
+        if state.phase.isTerminal, state.endedAt == nil { state.endedAt = now }
+        // Taken before the state says so, let go after: whichever fails, the
+        // folder is never shown as free while the task has it.
+        let record = TaskRecord(spec: spec, state: state)
+        if !state.phase.isTerminal { try publish(record) }
         try write(state, to: directory(id).appendingPathComponent("state.json"))
-        try Occupancy(TaskRecord(spec: spec, state: state))?.write(in: occupancy)
+        if state.phase.isTerminal { try publish(record) }
     }
 
     /// nil when the spec is missing or unreadable. A task without a state
@@ -125,10 +131,15 @@ struct TaskStore: Sendable {
 
     func discard(_ files: [URL]) { files.forEach { try? FileManager.default.removeItem(at: $0) } }
 
+    /// The task on screen may be a second old: one that goes on is not
+    /// deleted under its runner. Mail first: it is only thrown away after the
+    /// state it led to is saved. The record goes first too: without the task
+    /// nobody would take it away.
     func remove(_ id: String) throws {
-        try FileManager.default.removeItem(at: directory(id))
+        guard !hasMail(id), load(id)?.state.phase.isTerminal ?? true else { throw RemoveError.goesOn }
         let record = Occupancy.file(id, in: occupancy)
         if FileManager.default.fileExists(atPath: record.path) { try FileManager.default.removeItem(at: record) }
+        try FileManager.default.removeItem(at: directory(id))
     }
 
     private func letters(_ id: String) -> [URL] {
@@ -146,6 +157,12 @@ struct TaskStore: Sendable {
     private func read<T: Decodable>(_ type: T.Type, _ file: URL) -> T? {
         (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
+}
+
+enum RemoveError: LocalizedError {
+    case goesOn
+
+    var errorDescription: String? { "다시 시작한 일감입니다." }
 }
 
 /// One runner per real folder, whichever app or build started it.
