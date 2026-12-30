@@ -101,6 +101,29 @@ extension Checks {
         expect(TaskUsage.read(parallel, in: helped).hidesHelpers && !usage.hidesHelpers, "Codex가 나눠 맡긴 쪽은 빠졌다는 것을 안다")
     }
 
+    /// Files nobody meant to be like this must neither count twice nor end the app.
+    func usageDamaged() {
+        let glued = [claudeStart(), "{\"cut" + claudeStart(), claude(own: 1, turn: 1, total: 1)]
+        let (cut, one) = task("glued", work: glued)
+        UsageLedger.append(entry(glued[0].utf8.count + 1 + 5, UsageLog.size(cut.log("t1"))), to: cut.ledger("t1"))
+        let read = TaskUsage.read(one, in: cut)
+        expect(read.tokens() == TokenCount(input: 1) && read.missing() == 1, "앞 호출이 줄 가운데서 끊겨도 다음 호출을 두 번 세지 않는다", "\(read)")
+
+        let (gone, _) = task("gone", work: [codexStart()], client: .codex)
+        let before = [ModelUsage(model: nil, tokens: codexOnce)]
+        UsageLedger.append(UsageEntry(at: .now, phase: .work, round: 1, client: .codex, models: before, conversation: before, from: 0, to: 9_000), to: gone.ledger("t1"))
+        UsageBook(gone, "t1", .work, round: 2, client: .codex, resumes: "t").close([codex(2)].compactMap { ClientEvents.parse($0, from: .codex)?.usage })
+        expect(UsageLedger.read(gone.ledger("t1")).last?.models?.tokens == codexOnce, "기록이 지워져도 이어 한 대화의 앞 사용량을 다시 세지 않는다", "\(UsageLedger.read(gone.ledger("t1")))")
+
+        let (huge, _) = task("huge", work: [claudeStart()])
+        UsageLedger.append(entry(0, 1), to: huge.ledger("t1"))
+        write((text(huge.ledger("t1")) ?? "").replacingOccurrences(of: "\"input\":1", with: "\"input\":\(Int.max)"), huge.ledger("t1"))
+        expect(UsageLedger.read(huge.ledger("t1")).isEmpty, "말이 안 되는 숫자의 장부 줄은 쓰지 않는다")
+
+        let empty = ClientEvents.parse(#"{"type":"result","session_id":"s","structured_output":null}"#, from: .claude)
+        expect(empty != nil && empty?.reply == nil, "답이 null인 이벤트를 읽어도 꺼지지 않는다")
+    }
+
     // MARK: Words
 
     func usageWords() {

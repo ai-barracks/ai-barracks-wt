@@ -35,7 +35,7 @@ enum ClientEvents {
             return ClientEvent(limitResetsAt: (info["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }, isLimit: true)
         case "result":
             var event = ClientEvent(session: object["session_id"] as? String, usage: UsageEvents.claude(object))
-            if let structured = object["structured_output"] { event.reply = try? JSONSerialization.data(withJSONObject: structured) }
+            if let structured = object["structured_output"], JSONSerialization.isValidJSONObject(structured) { event.reply = try? JSONSerialization.data(withJSONObject: structured) }
             if object["is_error"] as? Bool == true {
                 let text = object["result"] as? String ?? (object["errors"] as? [String])?.joined(separator: " ") ?? object["subtype"] as? String ?? "오류"
                 event.error = text

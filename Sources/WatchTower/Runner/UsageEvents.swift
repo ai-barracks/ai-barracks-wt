@@ -39,7 +39,7 @@ enum UsageEvents {
     /// Never so large that adding up many overflows.
     private static func number(_ value: Any?) -> Int {
         guard let value = (value as? NSNumber)?.doubleValue, value > 0 else { return 0 }
-        return Int(min(value, 1e12))
+        return Int(min(value, Double(TokenCount.most)))
     }
 
     /// A name goes into a file and a terminal: one short line.

@@ -26,7 +26,8 @@ struct TaskUsage: Equatable, Sendable {
         let ledger = UsageLedger.read(store.ledger(task.id))
         let written = ledger.map { UsageCall(phase: $0.phase, round: $0.round, client: $0.client, at: $0.at, models: $0.models) }
         let calls = written + UsagePhase.allCases.flatMap { phase in
-            unwritten(UsageLog.read(phase == .work ? store.log(task.id) : store.gradeLog(task.id)).calls, ledger.filter { $0.phase == phase }, isBusy: isBusy(task.state, phase))
+            let lines = ledger.filter { $0.phase == phase }, log = phase == .work ? store.log(task.id) : store.gradeLog(task.id)
+            return unwritten(UsageLog.read(log, ledger: lines).calls, lines, isBusy: isBusy(task.state, phase))
                 .map { UsageCall(phase: phase, round: nil, client: $0.client, at: nil, models: $0.models) }
         }
         return TaskUsage(calls: calls, hidesHelpers: task.spec.client == .codex && task.spec.parallel && calls.contains { $0.phase == .work })

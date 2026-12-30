@@ -16,9 +16,10 @@ enum UsageLog {
     }
 
     /// The calls in order, and each conversation's running total after them.
-    static func read(_ file: URL, upTo end: Int = .max) -> (calls: [LoggedCall], conversations: [String: [ModelUsage]]) {
+    /// What `ledger` covers is a call of its own, even when its first line is lost.
+    static func read(_ file: URL, upTo end: Int = .max, ledger: [UsageEntry] = []) -> (calls: [LoggedCall], conversations: [String: [ModelUsage]]) {
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return ([], [:]) }
-        var reading = Reading()
+        var reading = Reading(ledger: ledger)
         data.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return }
             let count = min(end, bytes.count)
@@ -42,17 +43,22 @@ enum UsageLog {
     }
 
     private struct Reading {
+        let ledger: [UsageEntry]
         var calls: [LoggedCall] = []
         var conversations: [String: [ModelUsage]] = [:]
         private var session = ""
         private var meter = UsageMeter()
 
+        init(ledger: [UsageEntry]) { self.ledger = ledger }
+
+        private func line(at place: Int) -> Int? { ledger.firstIndex { $0.from <= place && place < $0.to } }
+
         /// grade.jsonl holds both clients' events; no event belongs to both.
         mutating func take(_ line: String, at start: Int) {
             for client in Client.allCases {
                 guard let event = ClientEvents.parse(line, from: client), event.isStart || event.usage != nil else { continue }
-                if event.isStart || calls.last?.client != client {
-                    session = event.session ?? ""
+                if event.isStart || calls.last?.client != client || calls.last.map({ self.line(at: $0.start) != self.line(at: start) }) ?? true {
+                    session = event.session ?? (event.isStart ? "" : session)
                     meter = UsageMeter(conversation: conversations[session] ?? [])
                     calls.append(LoggedCall(start: start, client: client, models: nil))
                 }

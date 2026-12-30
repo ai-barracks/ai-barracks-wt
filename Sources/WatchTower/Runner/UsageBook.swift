@@ -30,10 +30,10 @@ struct UsageBook {
     }
 
     /// The running total when this call began. The ledger has it only when its
-    /// last line is about the call just before this one.
+    /// last line is about the call just before this one, or the log it is about is gone.
     private func before() -> [ModelUsage] {
         guard let resumes else { return [] }
-        if let last = UsageLedger.read(store.ledger(id)).last(where: { $0.phase == phase }), last.to == from, let total = last.conversation { return total }
+        if let last = UsageLedger.read(store.ledger(id)).last(where: { $0.phase == phase }), last.to == from || from < last.to, let total = last.conversation { return total }
         return UsageLog.read(log, upTo: from).conversations[resumes] ?? []
     }
 }

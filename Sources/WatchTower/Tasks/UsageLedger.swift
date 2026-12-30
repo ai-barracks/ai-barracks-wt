@@ -42,6 +42,7 @@ enum UsageLedger {
         guard let data = try? Data(contentsOf: file) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return data.split(separator: 0x0A).compactMap { try? decoder.decode(UsageEntry.self, from: $0) }.filter { $0.version == 1 }
+        return data.split(separator: 0x0A).compactMap { try? decoder.decode(UsageEntry.self, from: $0) }
+            .filter { $0.version == 1 && (($0.models ?? []) + ($0.conversation ?? [])).allSatisfy(\.tokens.isPlausible) }
     }
 }

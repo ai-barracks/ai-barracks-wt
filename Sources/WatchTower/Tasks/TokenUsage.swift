@@ -14,6 +14,10 @@ struct TokenCount: Codable, Equatable, Sendable {
     var cacheWrite: Int { cacheWrite5m + cacheWrite1h + cacheWriteUnknown }
     var total: Int { input + cacheWrite + cacheRead + output }
 
+    /// No call uses more, and adding up many of these does not overflow.
+    static let most = 1_000_000_000_000
+    var isPlausible: Bool { [input, cacheWrite5m, cacheWrite1h, cacheWriteUnknown, cacheRead, output].allSatisfy { (0...Self.most).contains($0) } }
+
     static func + (a: TokenCount, b: TokenCount) -> TokenCount {
         TokenCount(input: a.input + b.input, cacheWrite5m: a.cacheWrite5m + b.cacheWrite5m, cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
                    cacheWriteUnknown: a.cacheWriteUnknown + b.cacheWriteUnknown, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output)
