@@ -19,6 +19,8 @@ if [[ -z "${SWIFTPM_CUSTOM_LIBS_DIR:-}" ]] \
   "$ROOT/scripts/make-toolchain-fix.sh" >&2
   export SWIFTPM_CUSTOM_LIBS_DIR="$ROOT/.toolchain-fix"
 fi
+SDK="$("$ROOT/scripts/sdk-root.sh")"
+if [[ -n "$SDK" ]]; then export SDKROOT="$SDK"; fi
 swift build -c "$CONFIG" --package-path "$ROOT" --disable-keychain --product WatchTower
 BIN="$(swift build -c "$CONFIG" --package-path "$ROOT" --disable-keychain --show-bin-path)/WatchTower"
 
