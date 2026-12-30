@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-30
+
+앱의 동작은 0.6.0과 같습니다. 소스에서 빌드하는 방법만 고쳤습니다.
+
+- **Command Line Tools 27.3에서 빌드되지 않던 것을 고쳤습니다**: macOS 27 SDK의 SwiftUI에 필요한 플러그인이 Command Line Tools에는 없습니다. `package-app.sh`가 함께 설치된 macOS 26 SDK를 고르고, 없으면 무엇이 필요한지 말하고 멈춥니다. Xcode를 쓰거나 `SDKROOT`를 정했으면 그대로 둡니다.
+
 ## [0.6.0] - 2026-12-30
 
 - **aib의 자동 커밋·푸시가 맡긴 일감과 부딪히지 않게 했습니다.** 일감이 어느 폴더를 쓰는지 `~/Library/Application Support/aibwt/occupancy/`에 남깁니다. 자동 커밋·푸시를 지원하는 aib는 이 기록을 보고, 진행 중이거나 결정을 기다리거나 멈춘 일감의 폴더를 건너뜁니다. WatchTower가 커밋하거나 푸시하지는 않습니다.
