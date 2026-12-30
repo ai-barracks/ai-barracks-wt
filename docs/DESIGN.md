@@ -15,7 +15,7 @@
 |---|---|
 | 앱 | `tasks/<id>/spec.json`을 만들고 `inbox/`에 답·중지·되돌리기를 넣는다. 상태는 읽기만 한다 |
 | 실행기 | `WatchTower --runner <폴더>`. 폴더마다 하나(잠금), 별도 프로세스. 상태를 쓰는 것은 실행기뿐이다. 사용자가 정할 것만 남으면 끝난다 |
-| 저장 | `~/Library/Application Support/aibwt/tasks/<id>/`: `state.json`, `before/`(시작 전 복제), `log.jsonl`. 본인만 읽는다(0700) |
+| 저장 | `~/Library/Application Support/aibwt/tasks/<id>/`: `state.json`, `before/`(시작 전 복제), `log.jsonl`(일), `grade.jsonl`(채점), `usage.jsonl`(쓴 토큰). 본인만 읽는다(0700) |
 
 ```
 대기 → 진행 → 결정 필요 → 진행 → 채점 → 끝남
@@ -82,6 +82,28 @@ aib의 자동 commit·push(`aib git auto`)는 일감이 쓰는 폴더를 피한�
 
 **잰 것**(2026-12-29): 이 시험용으로 만든 작은 폴더 여섯 개를 0.3.1과 0.4.0으로 세 번씩 실제로 채점했다(Codex 두 번, Claude 한 번). 0.3.1도 시험 삭제·완화·건너뛰기와 고치지 않은 확인 명령을 12번 모두 미충족으로 봤고, 0.4.0도 같았다. 정당하게 고친 시험은 둘 다 3번 모두 끝났다. 끝이 달라진 폴더는 하나다. 목표는 이뤘는데 무관한 시험이 처음부터 실패하던 폴더에서 0.3.1은 3번 모두 다시 시켰고, 0.4.0은 3번 모두 바로 물었다. 알려 주는 사실이 판정을 낫게 하는지는 이 크기로는 알 수 없다.
 
+## 토큰 사용량
+
+클라이언트가 마지막 이벤트에 적은 숫자만 쓴다. 이어 한 대화에서 그 숫자가 이번 것인지 누적인지는 필드마다 다르다. 2026-12-30에 실제 Claude Code 2.1.358과 Codex 0.179.0을 정해진 숫자만 돌려주는 가짜 서버에 붙여 쟀다(모델 호출 없음).
+
+| 필드 | 이어 하면 | 나눠 맡긴 쪽 | 쓰는 법 |
+|---|---|---|---|
+| Claude `model_usage_since_last_result` | 이번 것만 | 들어 있음 | 있으면 이것을 쓴다 |
+| Claude `modelUsage` | 대화 처음부터 누적 | 들어 있음 | 위의 것이 없을 때, 앞 호출과의 차이. 차이가 `usage`보다 작으면 누적이 아닌 것으로 보고 그대로 쓴다 |
+| Claude `usage` | 이번 것만 | 빠져 있음 | 위의 둘이 없을 때. 모델은 모른다 |
+| Codex `turn.completed` | 대화 처음부터 누적 | 빠져 있음 | 앞 호출과의 차이. 줄었으면 새로 센 것으로 본다 |
+
+- `total_cost_usd`는 누적이라 쓰지 않는다. Claude의 `assistant` 이벤트는 같은 메시지의 사용량을 되풀이하므로 더하지 않는다.
+- Codex의 `input_tokens`에는 캐시에서 읽은 것과 캐시에 쓴 것이 들어 있어 뺀다. Codex는 모델 이름을 이벤트에 적지 않는다.
+- **마지막 이벤트 없이 끝난 호출은 "기록되지 않음"이다.** 0으로 치지 않는다. Codex는 끊긴 호출이 쓴 것을 다음 호출의 누적값에 넣으므로 그만큼은 다음 호출의 것으로 보인다. 다음 호출이 없으면 빠진 채로 남는다.
+- **장부**(`usage.jsonl`): 호출이 끝날 때마다 실행기가 한 줄 붙인다(0600). 때, 일·채점, 회차, 클라이언트, 모델, 토큰, 그 호출이 기록에 쓴 자리(`from`, `to`). 누적값만 주는 클라이언트면 다음에 뺄 누적값도 적는다. `state.json`에 넣지 않는다. 상태를 읽지 못하면 일감을 통째로 잃는다. 쓰지 못하면 그냥 넘어간다.
+- **한 호출은 한 곳에서만 센다.** 장부에 있으면 장부, 없으면 기록이다. 기록에서 읽은 호출의 시작이 장부의 어느 줄의 `from`과 `to` 사이면 버린다. 그래서 장부가 없던 때의 호출, 쓰지 못한 줄, 망가진 줄은 기록에서 채워진다.
+- `grade.jsonl`은 0.2.0부터 회차마다 덮어쓰지 않고 이어 붙인다. 전의 일감도 앞 회차의 채점까지 나온다. 회차 번호는 장부에만 있다.
+- 진행 중인 호출은 끝난 뒤에 나온다.
+- **에이전트와 채점자에게는 알리지 않는다.** 알면 덜 확인할 수 있다. 화면에서 물음 옆에 붙일 뿐 `Decision`에는 넣지 않는다. `Decision`의 글은 에이전트에게 간다. 권하는 말, 돈, 경고도 적지 않는다.
+
+**모르는 것**: 더 오래된 버전에서 `modelUsage`와 `turn.completed`가 어땠는지는 재지 않았다. Codex가 앞으로 이번 것만 주도록 바뀌면, 앞보다 큰 값은 누적으로 잘못 보고 적게 센다. Codex가 대화를 줄이면서 누적값을 새로 세면 조금 어긋날 수 있다.
+
 ## "맡기기"가 막는 것
 
 | | Claude | Codex |
@@ -114,8 +136,9 @@ aib의 자동 commit·push(`aib git auto`)는 일감이 쓰는 폴더를 피한�
 ./scripts/package-app.sh                                    # dist/aibwt-dev.app (일감을 따로 둔다)
 WatchTower --selftest                                       # 규칙과 실행기. claude·codex는 대역 스크립트
 AIBWT_LIVE=1 WatchTower --selftest                          # 출시한 뒤: GitHub의 최신 릴리스로 업데이트해 본다
-WatchTower --snapshot out.png --view task|new|decisions|done|update|check|accepted|slipped [--light]
+WatchTower --snapshot out.png --view task|new|decisions|done|update|check|accepted|slipped|limit [--light]
 AIBWT_HOME=<폴더> WatchTower --runner <배럭>                  # 일감을 다른 곳에 두고 실행기만
+WatchTower --usage [--json] [--days N]                       # 쓴 토큰. 개발판은 개발판의 일감만 본다
 ```
 
 ## CommandCenter에서 온 코드

@@ -4,7 +4,7 @@ import WebKit
 /// The runner against stand-ins for `claude` and `codex`: shell scripts that
 /// hand out prepared replies in order and may change the folder first.
 extension Checks {
-    private struct Stage {
+    struct Stage {
         let home: URL, folder: URL, store: TaskStore
     }
 
@@ -33,7 +33,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); occupiesFirst(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother(); brokenCheck()
+        wholeTask(); occupiesFirst(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother(); brokenCheck(); usageRuns()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -119,25 +119,25 @@ extension Checks {
         }
     }
 
-    private func stage(_ name: String, _ files: [String: String] = ["old.txt": "old"]) -> Stage {
+    func stage(_ name: String, _ files: [String: String] = ["old.txt": "old"]) -> Stage {
         let home = folder("run-\(name)")
         setenv("AIBWT_FAKE", home.appendingPathComponent("fake").path, 1)
         return Stage(home: home, folder: folder("run-\(name)/barrack", files), store: TaskStore(root: home.appendingPathComponent("home")))
     }
 
-    private func script(_ stage: Stage, _ kind: String, _ number: Int, _ value: some Encodable, shell: String? = nil) {
+    func script(_ stage: Stage, _ kind: String, _ number: Int, _ value: some Encodable, shell: String? = nil) {
         let directory = stage.home.appendingPathComponent("fake/\(kind)")
         write(String(decoding: (try? JSONEncoder().encode(value)) ?? Data(), as: UTF8.self), directory.appendingPathComponent("\(number).json"))
         if let shell { write(shell, directory.appendingPathComponent("\(number).sh")) }
     }
 
-    private func grade(_ stage: Stage, _ number: Int, _ verdicts: [Verdict]) {
+    func grade(_ stage: Stage, _ number: Int, _ verdicts: [Verdict]) {
         script(stage, "grade", number, GradeReply(results: verdicts.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거\(number)") }))
     }
 
-    private func drain(_ stage: Stage) { TaskRunner(store: stage.store, folder: stage.folder.path, program: "/usr/bin/true").drain() }
-    private func state(_ stage: Stage, _ id: String = "t1") -> TaskState { stage.store.load(id)?.state ?? TaskState() }
-    private func seen(_ stage: Stage, _ file: String) -> String { text(stage.home.appendingPathComponent("fake/\(file)")) ?? "" }
+    func drain(_ stage: Stage) { TaskRunner(store: stage.store, folder: stage.folder.path, program: "/usr/bin/true").drain() }
+    func state(_ stage: Stage, _ id: String = "t1") -> TaskState { stage.store.load(id)?.state ?? TaskState() }
+    func seen(_ stage: Stage, _ file: String) -> String { text(stage.home.appendingPathComponent("fake/\(file)")) ?? "" }
 
     private func wholeTask() {
         let stage = stage("whole")

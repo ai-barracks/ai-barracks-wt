@@ -32,6 +32,7 @@ struct TaskDetail: View {
         .foregroundStyle(Tokens.textPrimary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 22).padding(.vertical, 18)
+        .readsUsage(of: task, model)
         .confirmationDialog("이 일감이 바꾼 파일을 시작 전으로 되돌릴까요?", isPresented: $asksUndo) {
             Button("되돌리기", role: .destructive) { model.undo(task) }
             Button("취소", role: .cancel) {}
@@ -49,6 +50,7 @@ struct TaskDetail: View {
             Text("권한: \(spec.permission.label)")
             Text("병렬 \(spec.parallel ? "켬" : "끔")")
             Text(state.time(now))
+            if let usage = model.usage[task.id], let fact = usage.fact { Text(fact).monospacedDigit().help(usage.breakdown) }
             controls
         }
         .font(.system(size: 12)).foregroundStyle(Tokens.textSecondary)
@@ -75,7 +77,7 @@ struct TaskDetail: View {
     private var decisions: some View {
         let open = model.unsent(task)
         ForEach(open) { decision in
-            DecisionCard(decision: decision) { text, always in model.answer(task, decision, text, always: always) }.padding(.top, 12)
+            DecisionCard(decision: decision, note: model.note(on: decision, of: task)) { text, always in model.answer(task, decision, text, always: always) }.padding(.top, 12)
         }
         if open.isEmpty, !state.open.isEmpty { Text("답을 전했습니다. 곧 이어서 진행합니다.").foregroundStyle(Tokens.textSecondary).padding(.top, 12) }
     }

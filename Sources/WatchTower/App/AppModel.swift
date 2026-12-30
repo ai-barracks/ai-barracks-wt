@@ -17,6 +17,9 @@ final class AppModel {
     private(set) var registryMissing = false
     private(set) var installed: Set<Client> = Set(Client.allCases)
     private(set) var sent: Set<String> = []
+    /// By task, for those that were on the screen.
+    private(set) var usage: [String: TaskUsage] = [:]
+    @ObservationIgnored private var isDrawing = false
     var place: Place = .decisions
     var tab: BarrackTab = .task
     var selected: String?
@@ -46,12 +49,13 @@ final class AppModel {
     }
 
     /// For drawings: fixed content, nothing read or started.
-    init(barracks: [Barrack], tasks: [TaskRecord], place: Place, selected: String?, updater: AppUpdater) {
+    init(barracks: [Barrack], tasks: [TaskRecord], place: Place, selected: String?, updater: AppUpdater, usage: [String: TaskUsage] = [:]) {
         self.updater = updater
         store = TaskStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("aibwt-drawing"))
         defaultsFile = DefaultsFile(file: store.root.appendingPathComponent("defaults.json"))
         defaults = [:]
         (self.barracks, self.tasks, self.place, self.selected) = (barracks, tasks, place, selected)
+        (self.usage, isDrawing) = (usage, true)
     }
 
     func start() {
@@ -127,6 +131,27 @@ final class AppModel {
         launcher.start(for: folders)
         let now = Set(tasks.map(\.spec.folder).filter { folders.contains(realPath($0)) && launcher.isStuck($0) })
         if now != stuck { stuck = now }
+    }
+
+    // MARK: Usage
+
+    /// Changes when a call has ended. An old runner that is still at work writes no
+    /// ledger: then the phase and the rounds tell.
+    func usageStamp(_ task: TaskRecord) -> String {
+        "\(task.id) \(task.state.phase.rawValue) \(task.state.rounds.count) \(UsageLog.size(store.ledger(task.id)))"
+    }
+
+    /// Logs can be long: read beside the screen, not in its way.
+    func readUsage(_ task: TaskRecord) async {
+        guard !isDrawing else { return }
+        let store = store
+        let read = await Task.detached { TaskUsage.read(task, in: store) }.value
+        if !Task.isCancelled { usage[task.id] = read }
+    }
+
+    /// Beside the question whether to go on after the last grading.
+    func note(on decision: Decision, of task: TaskRecord) -> String? {
+        decision.kind == .unmet ? usage[task.id]?.limitLine(rounds: task.state.rounds.count) : nil
     }
 
     // MARK: Rules of the screen
@@ -215,7 +240,7 @@ final class AppModel {
 
     func remove(_ task: TaskRecord) {
         guard task.state.phase.isTerminal else { return }
-        do { try store.remove(task.id) } catch { problem = "지우지 못했습니다. \(error.localizedDescription)" }
+        do { try store.remove(task.id); usage[task.id] = nil } catch { problem = "지우지 못했습니다. \(error.localizedDescription)" }
         refresh()
         if case let .barrack(path) = place, let barrack = barracks.first(where: { $0.path == path }) { selected = list(in: barrack).first?.id }
     }

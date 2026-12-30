@@ -26,6 +26,8 @@ final class AgentProcess {
     private var error: String?
     private var isLimit = false
     private var resumeAt: Date?
+    /// From the final events; none when the client was killed or broke off.
+    private(set) var usage: [UsageEvent] = []
 
     init(task: String, client: Client, command: ClientCommand, folder: URL, log: URL?, replyFile: URL?) {
         self.task = task
@@ -78,6 +80,7 @@ final class AgentProcess {
         reply = event.reply ?? reply
         error = event.error ?? error
         isLimit = isLimit || event.isLimit
+        usage += [event.usage].compactMap { $0 }
         // An end already past when it is given says nothing.
         if let end = event.limitResetsAt { resumeAt = end > .now ? end : nil }
         onEvent(event)
