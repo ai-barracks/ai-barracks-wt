@@ -13,6 +13,8 @@ jobs:
           x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
           if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
           swift --version
+      - name: SDK choice
+        run: ./scripts/test-sdk-root.sh
       - name: Compile (no signing, no release packaging)
         run: swift build
       - name: Checks
