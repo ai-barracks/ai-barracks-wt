@@ -76,7 +76,7 @@ extension TaskStore {
         try Occupancy(record, written: written(record.id)?.folder)?.write(in: occupancy, replacing: replacing)
     }
 
-    /// A state that a runner before 0.5.0 saved, or whose record was lost:
+    /// A state that a runner before 0.6.0 saved, or whose record was lost:
     /// the record follows it.
     func catchUpOccupancy(_ record: TaskRecord) {
         guard record.state.phase != .queued, written(record.id)?.phase != record.state.phase.rawValue else { return }
@@ -102,7 +102,7 @@ extension TaskStore {
         return isComplete
     }
 
-    /// When the app starts: tasks from before 0.5.0 have no record, and one
+    /// When the app starts: tasks from before 0.6.0 have no record, and one
     /// carried on by an older runner has an old one. The folder is there even
     /// without tasks: aib then knows that this app keeps records.
     /// false when a record could not be written.
