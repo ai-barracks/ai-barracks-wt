@@ -367,13 +367,13 @@ extension Checks {
     /// Met in the grading before, unmet now: the agent is told, as a fact.
     private func slips(_ running: TaskState) {
         let title = "직전 회차에는 충족이었던 기준:\n"
-        func graded(_ rounds: [(Client, [Verdict], Verdict?)], renewedAfter: Int? = nil) -> TaskState {
+        func graded(_ rounds: [(Client, [Verdict], Verdict?)], renewedAfter: Int? = nil, origin: CheckOrigin? = nil) -> TaskState {
             rounds.enumerated().reduce(running) { state, item in
                 var state = state
                 if item.offset == renewedAfter { state.roundsBeforeSnapshot = item.offset }
                 let grades = item.element.1.enumerated().map { Grade(id: "c\($0.offset + 1)", verdict: $0.element, evidence: "근거") }
                 let check = item.element.2.map { Grade(id: CheckCommand.id, verdict: $0, evidence: "코드") }
-                return TaskFlow.take(GradeRound(number: item.offset + 1, by: item.element.0, at: .now, grades: grades, check: check), spec: spec(), into: state)
+                return TaskFlow.take(GradeRound(number: item.offset + 1, by: item.element.0, at: .now, grades: grades, check: check, checkOrigin: origin), spec: spec(), into: state)
             }
         }
         func told(_ state: TaskState) -> String {
@@ -395,8 +395,21 @@ extension Checks {
         var resumed = broken
         resumed.roundsBeforeSnapshot = 2
         expect(!(broken.note ?? "").contains(title) && !told(resumed).contains(title), "멈춘 뒤 폴더가 바뀌어 새로 떴으면, 전에 써 둔 말로도 알리지 않는다", told(resumed))
-        let worded = told(graded([(.codex, [.met, .met], .unmet), (.codex, [.met, .met], .unmet), (.codex, [.met, .unmet], .unmet)]).answering("색도 바꿔 줘", spec()))
-        expect(worded.hasPrefix("사용자의 말: 색도 바꿔 줘") && worded.contains(title + "- c2 둘\n고치기 전에"), "사용자의 말과 함께 다시 시킬 때도 알린다", worded)
+        for origin in [CheckOrigin.same, .new, .different, .incomparable, .unknown] {
+            let failed: Verdict = origin == .same ? .cannotVerify : .unmet
+            let rested = graded([(.codex, [.met, .unmet], failed), (.codex, [.met, .unmet], failed), (.codex, [.unmet, .met], failed)], origin: origin)
+            for state in [rested, (try? JSONDecoder().decode(TaskState.self, from: JSONEncoder().encode(rested))) ?? running] {
+                let worded = told(state.answering("색도 바꿔 줘", spec())), alone = told(state.answering(Decision.retry, spec()))
+                expect(worded.contains("사용자의 말: 색도 바꿔 줘") && [worded, alone].allSatisfy { $0.components(separatedBy: title + "- c1 하나\n고치기 전에").count == 2 },
+                       "사용자의 말과 함께 다시 시킬 때도 한 번 알린다(\(origin))", worded)
+            }
+        }
+        var begun = broken
+        begun.session = nil
+        expect(told(begun).hasPrefix(Prompts.start(spec())) && told(begun).contains(title + "- c1 하나"), "대화를 새로 시작할 때도 알린다", told(begun))
+        var quoted = broken
+        quoted.note = Prompts.answers([Decision(id: "q", kind: .question, title: "어느 쪽?", detail: "", answer: broken.note)])
+        expect(quoted.note?.hasSuffix(broken.note ?? "-") == true && !told(quoted).contains(title), "답에 같은 말이 인용되어도 붙이지 않는다", told(quoted))
         let asked = TaskFlow.take(GradeRound(number: 1, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .cannotVerify, evidence: ""), Grade(id: "c2", verdict: .cannotVerify, evidence: "")]), spec: spec(), into: running)
         let answered = TaskFlow.settle(spec(), zip(asked.open, [Decision.confirmed, "글자가 작아요"]).reduce(asked) { TaskFlow.apply(TaskMessage(kind: .answer, decision: $1.0.id, text: $1.1), to: $0) })
         let after = told(TaskFlow.take(GradeRound(number: 2, by: .codex, at: .now, grades: [Grade(id: "c1", verdict: .unmet, evidence: "근거"), Grade(id: "c2", verdict: .met, evidence: "")]), spec: spec(), into: answered))
