@@ -86,7 +86,7 @@ struct DecisionsView: View {
                 Button(task.spec.title) { model.show(task.id) }.buttonStyle(WordButton()).lineLimit(1)
                 Spacer()
             }
-            ForEach(model.unsent(task)) { decision in DecisionCard(decision: decision) { text, always in model.answer(task, decision, text, always: always) } }
+            ForEach(model.unsent(task)) { decision in DecisionCard(decision: decision, note: model.note(on: decision, of: task)) { text, always in model.answer(task, decision, text, always: always) } }
             if task.state.phase == .paused {
                 Text(task.state.now).foregroundStyle(Tokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                 HStack { if task.state.isUnreadable != true { Button("이어 하기") { model.resume(task) } }; Button("중지") { model.stop(task) } }
@@ -94,6 +94,7 @@ struct DecisionsView: View {
         }
         .padding(14)
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.line))
+        .readsUsage(of: task, model)
     }
 }
 

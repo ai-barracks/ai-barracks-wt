@@ -4,6 +4,8 @@ import SwiftUI
 /// conversation.
 struct DecisionCard: View {
     let decision: Decision
+    /// A fact the app adds. Not part of the decision: that goes to the agent.
+    var note: String?
     let answer: (String, Bool) -> Void
     @State private var text = ""
 
@@ -16,6 +18,7 @@ struct DecisionCard: View {
             if !decision.detail.isEmpty {
                 Text(detail).foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+            if let note { Text(note).font(Tokens.Font.meta).monospacedDigit().foregroundStyle(Tokens.textSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let command = decision.command { commandBox(command) }
             choices
             HStack(spacing: Tokens.Spacing.s) {

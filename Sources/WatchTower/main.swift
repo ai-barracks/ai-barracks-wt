@@ -11,5 +11,6 @@ if let folder = value("--guard") {
 }
 // The work itself, in a process that outlives the app's window.
 if let folder = value("--runner") { exit(await TaskRunner.main(folder: folder, program: Bundle.main.executablePath ?? arguments[0])) }
+if arguments.contains("--usage") { exit(UsageCommand.run(arguments)) }
 if arguments.contains("--snapshot") { exit(Snapshot.run(arguments)) }
 TowerApp.main()

@@ -21,7 +21,8 @@ struct TaskRecord: Equatable, Sendable, Identifiable {
 }
 
 /// `tasks/<id>/`: spec.json (app, once), state.json (runner), inbox/ (app →
-/// runner), before/ (the folder as it was), log.jsonl (the client's events).
+/// runner), before/ (the folder as it was), log.jsonl (the client's events),
+/// grade.jsonl (the grader's), usage.jsonl (tokens per call, `UsageLedger`).
 /// Private to the user (0700): it holds a copy of the barrack.
 struct TaskStore: Sendable {
     let root: URL
@@ -54,6 +55,8 @@ struct TaskStore: Sendable {
     func gradeCopy(_ id: String) -> URL { directory(id).appendingPathComponent("grade", isDirectory: true) }
     func gradeBefore(_ id: String) -> URL { directory(id).appendingPathComponent("grade-before", isDirectory: true) }
     func log(_ id: String) -> URL { directory(id).appendingPathComponent("log.jsonl") }
+    func gradeLog(_ id: String) -> URL { directory(id).appendingPathComponent("grade.jsonl") }
+    func ledger(_ id: String) -> URL { directory(id).appendingPathComponent("usage.jsonl") }
     private func inbox(_ id: String) -> URL { directory(id).appendingPathComponent("inbox", isDirectory: true) }
 
     func create(_ spec: TaskSpec) throws {

@@ -148,7 +148,9 @@ final class TaskRun {
         let command = ClientCommand.work(spec, session: state.session, prompt: TaskFlow.told(prompt, spec, state), hasSnapshot: state.hasSnapshot, setup: setup)
         let process = AgentProcess(task: id, client: spec.client, command: command, folder: folder, log: store.log(id),
                                    replyFile: spec.client == .codex ? setup.reply : nil)
+        let book = UsageBook(store, id, .work, round: state.rounds.count + 1, client: spec.client, resumes: state.session)
         let end = process.run(onEvent: { [self] in follow($0) }, stopped: stopCheck())
+        book.close(process.usage)
         switch end {
         case .stopped: return
         case let .limit(resumeAt, message): state = TaskFlow.paused(state, "사용 한도에 닿았습니다. \(message)", resumeAt: resumeAt)
@@ -251,8 +253,11 @@ final class TaskRun {
         var message = "\(client.label)의 채점에 빠진 기준이 있습니다."
         for _ in 0..<2 {
             let process = AgentProcess(task: id, client: client, command: .grade(by: client, prompt: prompt, setup: setup), folder: copy,
-                                       log: directory.appendingPathComponent("grade.jsonl"), replyFile: client == .codex ? setup.reply : nil)
-            switch process.run(onEvent: { _ in }, stopped: stopCheck()) {
+                                       log: store.gradeLog(id), replyFile: client == .codex ? setup.reply : nil)
+            let book = UsageBook(store, id, .grading, round: state.rounds.count + 1, client: client, resumes: nil)
+            let end = process.run(onEvent: { _ in }, stopped: stopCheck())
+            book.close(process.usage)
+            switch end {
             case .stopped: return .failure(GraderFailure(message: "", isStop: true))
             case let .limit(resumeAt, text): return .failure(GraderFailure(message: "\(client.label): 사용 한도에 닿았습니다. \(text)", resumeAt: resumeAt))
             case let .failed(text): return .failure(GraderFailure(message: "\(client.label): \(text)"))

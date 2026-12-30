@@ -48,6 +48,16 @@ Apple Silicon Mac, macOS 14 이상이 필요합니다. `aib`로 만든 배럭과
 
 앱에서 진행한 일도 Claude·Codex 구독의 사용 한도에서 빠집니다. 한도에 닿으면 멈추고 알립니다. 풀리는 때를 알면 앱이 그때 이어서 진행하고, 모르면 **이어 하기**를 누르면 됩니다.
 
+## 토큰 사용량
+
+```bash
+"/Applications/AI Barracks WatchTower.app/Contents/MacOS/WatchTower" --usage            # 일감마다 일·채점, 모델별
+"/Applications/AI Barracks WatchTower.app/Contents/MacOS/WatchTower" --usage --days 7   # 7일 안에 움직인 일감만
+"/Applications/AI Barracks WatchTower.app/Contents/MacOS/WatchTower" --usage --json
+```
+
+기록을 읽기만 하고 모델을 부르지 않습니다. 합계는 일감 화면에도 보입니다. 지운 일감과 지금 도는 호출은 들어 있지 않습니다. 중지하거나 실패해 사용량을 알리지 못한 호출은 "기록되지 않음"으로 따로 셉니다. [세는 방법](docs/DESIGN.md#토큰-사용량)
+
 ## 업데이트
 
 새 버전이 나오면 왼쪽 아래에 **업데이트** 버튼이 뜹니다. 누르면 묻고 나서 앱을 바꾸고 다시 시작합니다.

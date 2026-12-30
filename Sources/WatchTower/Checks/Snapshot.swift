@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update|check|accepted|slipped] [--light]`:
+/// `WatchTower --snapshot <png> [--view task|decisions|new|done|update|check|accepted|slipped|limit] [--light]`:
 /// draws a screen with made-up content, off screen. For looking at the
 /// design and for the README; nothing is read or started.
 @MainActor
@@ -10,9 +10,9 @@ enum Snapshot {
         guard let out = value("--snapshot", in: arguments) else { return 2 }
         let view = value("--view", in: arguments) ?? "task"
         let place: Place = view == "decisions" ? .decisions : .barrack(Demo.barracks[0].path)
-        let checks = ["check": Demo.brokenCheck(accepted: false), "accepted": Demo.brokenCheck(accepted: true), "slipped": Demo.slipped]
+        let checks = ["check": Demo.brokenCheck(accepted: false), "accepted": Demo.brokenCheck(accepted: true), "slipped": Demo.slipped, "limit": Demo.limit]
         let model = AppModel(barracks: Demo.barracks, tasks: checks[view].map { [$0] } ?? Demo.tasks, place: place,
-                             selected: checks[view]?.id ?? (view == "done" ? "4" : "1"), updater: Demo.updater(offers: view == "update"))
+                             selected: checks[view]?.id ?? (view == "done" ? "4" : "1"), updater: Demo.updater(offers: view == "update"), usage: Demo.usage)
         let light = arguments.contains("--light")
         NSApplication.shared.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let size = view == "new" ? NSSize(width: 580, height: 560) : NSSize(width: 1180, height: 780)
@@ -83,6 +83,24 @@ private enum Demo {
         (state.phase, state.now) = (.running, "고치는 중: src/orders/cache.ts")
         state.startedAt = Date().addingTimeInterval(-14 * 60)
         return TaskRecord(spec: spec, state: state)
+    }
+
+    /// Three gradings and still short.
+    static var limit: TaskRecord {
+        let spec = spec("7", "shop-api", "주문 목록을 2초 안에 연다", .claude, "주문 5만 건에서 2초 안에 열린다")
+        var state = TaskState(phase: .grading, summary: "인덱스를 추가하고 목록을 나눠 읽게 바꿨습니다.")
+        for (index, seconds) in ["6.1", "3.4", "2.6"].enumerated() {
+            let grade = Grade(id: "c1", verdict: .unmet, evidence: "5만 건에서 \(seconds)초 걸렸습니다.")
+            state = TaskFlow.take(GradeRound(number: index + 1, by: .codex, at: .now, grades: [grade]), spec: spec, into: state)
+        }
+        state.startedAt = Date().addingTimeInterval(-38 * 60)
+        return TaskRecord(spec: spec, state: state)
+    }
+
+    static var usage: [String: TaskUsage] {
+        func call(_ phase: UsagePhase, _ client: Client, _ tokens: TokenCount) -> UsageCall { UsageCall(phase: phase, round: 1, client: client, at: .now, models: [ModelUsage(model: nil, tokens: tokens)]) }
+        return ["7": TaskUsage(calls: [call(.work, .claude, TokenCount(input: 4_210, cacheWrite1h: 96_400, cacheRead: 1_830_500, output: 41_300)),
+                                       call(.grading, .codex, TokenCount(input: 88_200, cacheRead: 402_100, output: 9_640))])]
     }
 
     static var tasks: [TaskRecord] {

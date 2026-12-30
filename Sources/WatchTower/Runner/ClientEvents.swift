@@ -10,6 +10,9 @@ struct ClientEvent: Equatable, Sendable {
     var error: String?
     var limitResetsAt: Date?
     var isLimit = false
+    /// A call begins with this one.
+    var isStart = false
+    var usage: UsageEvent?
 }
 
 enum ClientEvents {
@@ -20,7 +23,7 @@ enum ClientEvents {
 
     private static func claude(_ type: String, _ object: [String: Any]) -> ClientEvent? {
         switch type {
-        case "system": return object["subtype"] as? String == "init" ? ClientEvent(session: object["session_id"] as? String) : nil
+        case "system": return object["subtype"] as? String == "init" ? ClientEvent(session: object["session_id"] as? String, isStart: true) : nil
         case "assistant":
             let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
             // A subagent's steps are not the task's own line.
@@ -31,7 +34,7 @@ enum ClientEvents {
             guard info["status"] as? String == "rejected" else { return nil }
             return ClientEvent(limitResetsAt: (info["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }, isLimit: true)
         case "result":
-            var event = ClientEvent(session: object["session_id"] as? String)
+            var event = ClientEvent(session: object["session_id"] as? String, usage: UsageEvents.claude(object))
             if let structured = object["structured_output"] { event.reply = try? JSONSerialization.data(withJSONObject: structured) }
             if object["is_error"] as? Bool == true {
                 let text = object["result"] as? String ?? (object["errors"] as? [String])?.joined(separator: " ") ?? object["subtype"] as? String ?? "오류"
@@ -61,7 +64,8 @@ enum ClientEvents {
 
     private static func codex(_ type: String, _ object: [String: Any]) -> ClientEvent? {
         switch type {
-        case "thread.started": return ClientEvent(session: object["thread_id"] as? String)
+        case "thread.started": return ClientEvent(session: object["thread_id"] as? String, isStart: true)
+        case "turn.completed": return UsageEvents.codex(object).map { ClientEvent(usage: $0) }
         case "item.started":
             let item = object["item"] as? [String: Any] ?? [:]
             switch item["type"] as? String {
