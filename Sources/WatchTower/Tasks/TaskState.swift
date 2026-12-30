@@ -118,6 +118,17 @@ struct TaskState: Codable, Equatable, Sendable {
     var endedAt: Date?
     var updatedAt: Date?
 
+    /// Unmet now, met in the grading just before: the work in between may have
+    /// broken it, or the verdict moved. Another grader may simply judge
+    /// otherwise, so then only the check, which the app runs, is compared. Not
+    /// across a new copy of the folder: others changed it too.
+    var slipped: Set<String> {
+        let last = rounds.dropFirst(roundsBeforeSnapshot ?? 0).suffix(2)
+        guard last.count == 2, let before = last.first, let now = last.last else { return [] }
+        let met = ((before.by == now.by ? before.grades : []) + [before.check].compactMap { $0 }).filter { $0.verdict == .met }
+        return Set(met.map(\.id)).intersection(now.unmet.map(\.id))
+    }
+
     var open: [Decision] { decisions.filter { $0.answer == nil } }
 }
 

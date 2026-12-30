@@ -53,6 +53,16 @@ enum TaskFlow {
         return .work(Prompts.goOn(spec))
     }
 
+    /// What the agent hears. Which criteria were met in the grading before is
+    /// not kept in the note but read from the rounds now, as the screen does: a
+    /// stopped task may go on from a new copy, and 0.4.0 kept notes without it.
+    static func told(_ prompt: String, _ spec: TaskSpec, _ state: TaskState) -> String {
+        let slipped = state.slipped, start = Prompts.start(spec) + "\n\n"
+        let note = prompt.hasPrefix(start) ? String(prompt.dropFirst(start.count)) : prompt
+        guard let round = state.rounds.last, !slipped.isEmpty, Prompts.isRework(note, of: round, criteria: spec.gradedCriteria) else { return prompt }
+        return prompt + Prompts.slipped(round.unmet.filter { slipped.contains($0.id) }, criteria: spec.gradedCriteria)
+    }
+
     /// Takes in fully answered decisions: confirms, "여기서 끝내기" and "실패를
     /// 알고 끝내기" settle here; everything else becomes the next prompt.
     static func settle(_ spec: TaskSpec, _ state: TaskState) -> TaskState {

@@ -112,9 +112,10 @@ struct TaskDetail: View {
     private var criteria: some View {
         let round = state.rounds.last
         let grades = Dictionary(uniqueKeysWithValues: (round?.grades ?? []).map { ($0.id, $0) })
+        let slipped = state.slipped
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(spec.gradedCriteria) { criterion in row(criterion.text, grades[criterion.id]) }
-            if let check = round?.check { row("이 배럭의 확인 명령", check) }
+            ForEach(spec.gradedCriteria) { criterion in row(criterion.text, grades[criterion.id], slipped: slipped.contains(criterion.id)) }
+            if let check = round?.check { row("이 배럭의 확인 명령", check, slipped: slipped.contains(check.id)) }
             else if let check = spec.check, spec.permission != .readOnly { row("이 배럭의 확인 명령: \(check)", nil) }
             Divider()
             if let round {
@@ -123,13 +124,14 @@ struct TaskDetail: View {
         }
     }
 
-    private func row(_ text: String, _ grade: Grade?) -> some View {
+    private func row(_ text: String, _ grade: Grade?, slipped: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(grade?.verdict.label ?? "채점 전").font(.system(size: 12, weight: .semibold)).foregroundStyle(color(grade?.verdict)).frame(width: 66, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)
+                    if slipped { Text("직전 회차에는 충족이었습니다.").font(.system(size: 12)).foregroundStyle(Tokens.orange) }
                     if let grade, !grade.evidence.isEmpty { Text(grade.id == CheckCommand.id ? evidence(grade.evidence) : inline(grade.evidence)).font(.system(size: 12)).foregroundStyle(Tokens.textSecondary) }
                 }
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
