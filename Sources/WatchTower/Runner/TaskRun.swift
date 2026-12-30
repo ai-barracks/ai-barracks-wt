@@ -140,7 +140,7 @@ final class TaskRun {
         state.note = prompt == Prompts.start(spec) ? nil : prompt
         guard saved() else { return pauseUnsaved() }
         let setup = setup(schema: AgentReply.schema, name: "work")
-        let command = ClientCommand.work(spec, session: state.session, prompt: prompt, hasSnapshot: state.hasSnapshot, setup: setup)
+        let command = ClientCommand.work(spec, session: state.session, prompt: TaskFlow.told(prompt, spec, state), hasSnapshot: state.hasSnapshot, setup: setup)
         let process = AgentProcess(client: spec.client, command: command, folder: folder, log: store.log(id),
                                    replyFile: spec.client == .codex ? setup.reply : nil)
         let end = process.run(onEvent: { [self] in follow($0) }, stopped: stopCheck())

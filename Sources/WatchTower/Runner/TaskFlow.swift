@@ -53,6 +53,15 @@ enum TaskFlow {
         return .work(Prompts.goOn(spec))
     }
 
+    /// What the agent hears. Which criteria were met in the grading before is
+    /// not kept in the note but read from the rounds now, as the screen does: a
+    /// stopped task may go on from a new copy, and 0.4.0 kept notes without it.
+    static func told(_ prompt: String, _ spec: TaskSpec, _ state: TaskState) -> String {
+        guard let round = state.rounds.last, !state.slipped.isEmpty,
+              prompt.hasSuffix(Prompts.rework(round, criteria: spec.gradedCriteria, word: nil)) else { return prompt }
+        return prompt + Prompts.slipped(round.unmet.filter { state.slipped.contains($0.id) }, criteria: spec.gradedCriteria)
+    }
+
     /// Takes in fully answered decisions: confirms, "여기서 끝내기" and "실패를
     /// 알고 끝내기" settle here; everything else becomes the next prompt.
     static func settle(_ spec: TaskSpec, _ state: TaskState) -> TaskState {
@@ -81,7 +90,7 @@ enum TaskFlow {
             return finished(state, "기준은 모두 충족했습니다. 확인 명령은 실패한 채로 끝냈습니다.")
         }
         let words = decided.filter { !$0.acceptsFailedCheck }.compactMap(\.answer).filter { ![Decision.confirmed, Decision.retry].contains($0) }
-        state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"), slipped: state.slipped)
+        state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: words.isEmpty ? nil : words.joined(separator: "\n"))
         return state
     }
 
@@ -128,7 +137,7 @@ enum TaskFlow {
         if round.isMet { return finished(state, "기준을 모두 충족했습니다.") }
         guard round.unmet.isEmpty else {
             if state.roundsUsed < maxRounds {
-                state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil, slipped: state.slipped)
+                state.note = Prompts.rework(round, criteria: spec.gradedCriteria, word: nil)
                 return state
             }
             state.decisions = [Decision(id: newID(), kind: .unmet, title: "\(state.roundsUsed)번 채점했지만 기준 \(round.unmet.count)개를 채우지 못했습니다. 더 시킬까요?",

@@ -60,11 +60,12 @@
 
 ## 직전 회차에는 충족이던 기준
 
-바로 앞 채점에서 충족이었다가 이번에 미충족이 된 기준은 화면과 다시 시키는 말에 표시한다(`TaskState.slipped`). 저장하지 않고 채점 기록에서 그때그때 구한다.
+바로 앞 채점에서 충족이었다가 이번에 미충족이 된 기준은 화면과 다시 시키는 말에 표시한다(`TaskState.slipped`). 저장하지 않고 채점 기록에서 그때그때 구한다. 다시 시키는 말(`note`)에도 넣어 두지 않고 전할 때 붙인다(`TaskFlow.told`). 멈춘 사이 복제를 새로 뜨거나 0.4.0이 써 둔 말로 이어 해도 화면과 같은 것을 알린다.
 
 - 바로 앞 회차하고만 견준다. 채점자가 바뀌었으면 앱이 직접 돌린 확인 명령만 견준다. 다른 채점자는 같은 결과물을 다르게 볼 수 있다.
 - 시작 전 복제를 새로 떴으면 그 앞 회차와 견주지 않는다. 그사이 바꾼 것은 일감이 아닐 수 있다.
 - 충족에서 "확인 못 함"이 된 것은 표시하지 않는다. 망가졌다는 말이 아니다.
+- 직전 판정만 적고 이유는 단정하지 않는다. 최근에 바꾼 것, 실행 환경, 판정의 차이 가운데 무엇인지는 일하는 쪽이 확인한다.
 - 채점 요청에는 넣지 않는다. 앞 판정을 알면 거기에 맞출 수 있다.
 - 판정, 채점 횟수, 묻는 때는 바꾸지 않는다.
 
@@ -102,7 +103,7 @@
 ./scripts/package-app.sh                                    # dist/aibwt-dev.app (일감을 따로 둔다)
 WatchTower --selftest                                       # 규칙과 실행기. claude·codex는 대역 스크립트
 AIBWT_LIVE=1 WatchTower --selftest                          # 출시한 뒤: GitHub의 최신 릴리스로 업데이트해 본다
-WatchTower --snapshot out.png --view task|new|decisions|done|update|check|accepted [--light]
+WatchTower --snapshot out.png --view task|new|decisions|done|update|check|accepted|slipped [--light]
 AIBWT_HOME=<폴더> WatchTower --runner <배럭>                  # 일감을 다른 곳에 두고 실행기만
 ```
 
