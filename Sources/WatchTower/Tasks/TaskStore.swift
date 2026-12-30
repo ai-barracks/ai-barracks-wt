@@ -25,14 +25,25 @@ struct TaskRecord: Equatable, Sendable, Identifiable {
 /// Private to the user (0700): it holds a copy of the barrack.
 struct TaskStore: Sendable {
     let root: URL
+    /// For what every build and aib must see: `occupancy/` and `locks/`.
+    let shared: URL
+
+    init(root: URL, shared: URL? = nil) {
+        self.root = root
+        self.shared = shared ?? root
+    }
 
     static var standard: TaskStore {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // The dev build and a bare binary keep their own tasks.
         let name = Bundle.main.bundleIdentifier == TowerInfo.releaseID ? "aibwt" : "aibwt-dev"
         let override = ProcessInfo.processInfo.environment["AIBWT_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        return TaskStore(root: override ?? support.appendingPathComponent(name, isDirectory: true))
+        return TaskStore(root: override ?? support.appendingPathComponent(name, isDirectory: true),
+                         shared: override ?? support.appendingPathComponent("aibwt", isDirectory: true))
     }
+
+    var occupancy: URL { shared.appendingPathComponent("occupancy", isDirectory: true) }
+    var locks: URL { shared.appendingPathComponent("locks", isDirectory: true) }
 
     var tasks: URL { root.appendingPathComponent("tasks", isDirectory: true) }
     func directory(_ id: String) -> URL { tasks.appendingPathComponent(id, isDirectory: true) }
@@ -52,7 +63,11 @@ struct TaskStore: Sendable {
         try write(spec, to: directory(spec.id).appendingPathComponent("spec.json"))
     }
 
+    /// Done only when the public record is written too: no agent starts in a
+    /// folder that others take for free. A task put back in the queue keeps the
+    /// record of its last end, whose files are still there.
     func save(_ state: TaskState, of id: String) throws {
+        guard let spec = read(TaskSpec.self, directory(id).appendingPathComponent("spec.json")) else { throw CocoaError(.fileReadCorruptFile) }
         var state = state
         let now = Date()
         state.updatedAt = now
@@ -60,6 +75,7 @@ struct TaskStore: Sendable {
         // since then is over, not unknown (`RunnerNeed.goesOnAt`).
         if state.phase == .paused, let end = state.resumeAt { state.resumeAt = max(end, now.addingTimeInterval(1)) }
         try write(state, to: directory(id).appendingPathComponent("state.json"))
+        try Occupancy(TaskRecord(spec: spec, state: state))?.write(in: occupancy)
     }
 
     /// nil when the spec is missing or unreadable. A task without a state
@@ -109,7 +125,11 @@ struct TaskStore: Sendable {
 
     func discard(_ files: [URL]) { files.forEach { try? FileManager.default.removeItem(at: $0) } }
 
-    func remove(_ id: String) throws { try FileManager.default.removeItem(at: directory(id)) }
+    func remove(_ id: String) throws {
+        try FileManager.default.removeItem(at: directory(id))
+        let record = Occupancy.file(id, in: occupancy)
+        if FileManager.default.fileExists(atPath: record.path) { try FileManager.default.removeItem(at: record) }
+    }
 
     private func letters(_ id: String) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: inbox(id), includingPropertiesForKeys: nil)) ?? [])
@@ -147,10 +167,7 @@ final class FolderLock {
         FileManager.default.fileExists(atPath: file(folder, in: directory).path) && FolderLock(folder: folder, in: directory) == nil
     }
 
-    static var shared: URL {
-        if let home = ProcessInfo.processInfo.environment["AIBWT_HOME"] { return URL(fileURLWithPath: home).appendingPathComponent("locks") }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("aibwt/locks", isDirectory: true)
-    }
+    static var shared: URL { TaskStore.standard.locks }
 
     private static func file(_ folder: String, in directory: URL) -> URL {
         let hash = SHA256.hash(data: Data(realPath(folder).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()

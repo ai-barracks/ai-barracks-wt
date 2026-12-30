@@ -33,7 +33,7 @@ extension Checks {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         UserShell.use(bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin")
-        wholeTask(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother(); brokenCheck()
+        wholeTask(); occupiesFirst(); rework(); graderFallsBack(); staysOneSided(); graderLimited(); limitEndsMeanwhile(); limitEndsFirst(); neverTwice(); stops(); limits(); queue(); undoes(); folderGone(); diskFull(); aroundStore(); answerKept(); resumedAfterAnother(); brokenCheck()
         unsetenv("AIBWT_FAKE")
     }
 
@@ -163,6 +163,27 @@ extension Checks {
         expect(seen(stage, "grade/prompt-1").contains("> 종료 코드 0\n> 출력"), "채점자는 앱이 실행한 명령과 결과도 본다", seen(stage, "grade/prompt-1"))
         expect(seen(stage, "work/args").contains("--resume\nsess-1"), "같은 대화를 이어 간다")
         expect(!FileManager.default.fileExists(atPath: stage.store.directory("t1").appendingPathComponent("grade").path), "채점용 복제본은 지운다")
+    }
+
+    /// Read by the agents themselves, before they do anything.
+    private func occupiesFirst() {
+        let stage = stage("occupied")
+        try? stage.store.create(spec(folder: stage.folder.path))
+        let seenFile = ShellQuote.quote(stage.home.appendingPathComponent("fake/seen").path)
+        let look = "{ echo \"$AIBWT_TASK_ID\"; cat \(ShellQuote.quote(Occupancy.file("t1", in: stage.store.occupancy).path)); echo; } >> \(seenFile)"
+        script(stage, "work", 1, reply(), shell: look); grade(stage, 1, [.met, .met])
+        write(look, stage.home.appendingPathComponent("fake/grade/1.sh"))
+        // Nothing can be recorded: a file is where the folder should be.
+        write("x", stage.store.occupancy)
+        drain(stage)
+        expect(seen(stage, "work/n").isEmpty && state(stage).phase != .done, "폴더를 쓴다고 적지 못하면 에이전트를 돌리지 않는다", "\(state(stage).phase) \(seen(stage, "work/n"))")
+        try? FileManager.default.removeItem(at: stage.store.occupancy)
+        if state(stage).phase == .paused { try? stage.store.send(TaskMessage(kind: .resume), to: "t1") }
+        drain(stage)
+        let lines = seen(stage, "seen").split(separator: "\n").map(String.init)
+        expect(lines.count == 4 && lines[0] == "t1" && lines[1].contains(#""phase":"running""#), "에이전트가 시작하기 전에 폴더를 쓴다고 적고, 일감의 이름을 환경 변수로 준다", "\(lines)")
+        expect(lines.count == 4 && lines[2] == "t1" && lines[3].contains(#""phase":"grading""#), "채점하는 에이전트에도 똑같이 한다", "\(lines)")
+        expect(occupancy("t1", in: stage.store)?["phase"] as? String == "done" && occupancy("t1", in: stage.store)?["ended_at"] as? Int != nil, "끝나면 끝난 때를 적는다")
     }
 
     private func rework() {

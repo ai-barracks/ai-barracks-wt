@@ -28,6 +28,16 @@
 
 규칙은 `Runner/TaskFlow.swift`(프로세스 없음), 실행은 `Runner/TaskRun.swift`, 명령줄은 `Runner/ClientCommand.swift`에 있다.
 
+## 밖(aib)과의 약속
+
+aib의 자동 commit·push(`aib git auto`)는 일감이 쓰는 폴더를 피한다. 그 판단에 쓰는 것이 아래 둘이라, 자리나 형식을 바꾸려면 aib와 함께 바꾼다. WatchTower는 기록만 남기고 git을 부르지 않는다. 개발판도 출시판과 같은 `~/Library/Application Support/aibwt/`에 쓴다(`AIBWT_HOME`이 있으면 그 아래).
+
+- **공개 기록** `occupancy/<task-id>.json`(0600, 통째로 교체): `{"schema":1,"task":"…","folder":"<실제 경로>","phase":"running","ended_at":null}`. `phase`는 `running grading waiting paused done stopped`, `ended_at`은 끝난 유닉스 초다. 대기는 적지 않는다. 중지한 일감을 다시 줄 세우면 지난 기록이 그대로 남는다.
+  - `TaskStore.save`가 상태와 함께 쓰고, 둘 중 하나라도 못 쓰면 실패다. 그래서 적지 못하면 에이전트를 띄우지 않는다. 일감을 지우면 함께 지운다.
+  - 앱을 켤 때 빠지거나 낡은 기록을 채운다. 실행기가 도는 폴더에서는 빠진 것만 채운다.
+- **폴더 잠금** `locks/<sha256(실제 경로) 앞 24자>.lock`(`flock`): 실행기가 도는 동안 잡는다. 되돌리기도 이 안에서 한다. aib는 커밋을 반영하는 짧은 순간만 잡는다. 실행기는 2초까지 기다려 보고, 그래도 못 잡으면 앱이 다시 띄운다.
+- 에이전트에게는 `AIBWT_TASK_ID=<id>`를 준다. aib가 이것을 보고 자동 commit·push의 설정을 바꾸지 못하게 한다. 사고를 막는 것이지 보안 경계가 아니다.
+
 ## 확인 명령이 실패하면
 
 확인 명령은 `agent.yaml`의 `check:` 한 줄이다. 따옴표(`''`, `\"`, `\\`)까지 읽는다. 여러 줄에 걸친 값이나 닫히지 않은 따옴표처럼 읽지 못하면 돌리지 않고 "확인 못 함"으로 사용자에게 묻는다. 잘린 명령은 통과할 수 있다(`sh `만 남으면 종료 코드 0).
